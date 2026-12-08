@@ -1,6 +1,6 @@
 # Maintainer: mfahmirukman <https://github.com/mfahmirukman>
 pkgname=rusticlens-bin
-pkgver=0.6.7
+pkgver=0.7.0
 pkgrel=1
 pkgdesc="Native Rust Kubernetes IDE (GUI + TUI, no Electron)"
 arch=('x86_64')

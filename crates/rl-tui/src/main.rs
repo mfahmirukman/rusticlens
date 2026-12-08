@@ -170,7 +170,7 @@ fn spawn_mouse_cleanup_watchdog() {
         // POSIX sh: poll until parent is gone, then emit disable CSI twice (some emulators
         // ignore the first burst if the dying process still held the tty).
         let script = format!(
-            "while kill -0 {parent} 2>/dev/null; do sleep 0.05; done; \
+            "while kill -0 {parent} 2>/dev/null; do sleep 0.5; done; \
              printf '\\033[?1006l\\033[?1003l\\033[?1002l\\033[?1000l\\033[?1015l\\033[?1001l' >/dev/tty 2>/dev/null; \
              sleep 0.05; \
              printf '\\033[?1006l\\033[?1003l\\033[?1002l\\033[?1000l\\033[?1015l\\033[?1001l' >/dev/tty 2>/dev/null"
@@ -631,7 +631,7 @@ fn suspend_for_editor(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = std::env::temp_dir().join(format!("rusticlens-edit-{stamp}.yaml"));
-    fs::write(&path, initial)?;
+    write_private_file(&path, initial.as_bytes())?;
 
     // Split `editor` into program + args so values like `zed --wait` spawn correctly.
     // Simple whitespace split: editor commands don't need shell quoting here.
@@ -646,9 +646,25 @@ fn suspend_for_editor(
         }
     })?;
 
-    let content = fs::read_to_string(&path).unwrap_or_default();
+    // Propagate a read failure instead of silently applying an empty document.
+    let content = fs::read_to_string(&path);
     let _ = fs::remove_file(&path);
-    Ok(content)
+    content
+}
+
+/// Create a temp file readable only by the owner (manifests may contain Secrets).
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn suspend_for_command<F>(

@@ -65,8 +65,8 @@ fn pipe_stdin(bin: &str, args: &[&str], text: &str) -> Result<(), ()> {
         let mut stdin = child.stdin.take().ok_or(())?;
         stdin.write_all(text.as_bytes()).map_err(|_| ())?;
     }
-    // Don't block forever if the clipboard daemon is wedged.
-    let deadline = std::time::Instant::now() + Duration::from_millis(800);
+    // Don't block the UI thread for long if the clipboard daemon is wedged.
+    let deadline = std::time::Instant::now() + Duration::from_millis(300);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -87,7 +87,9 @@ fn pipe_stdin(bin: &str, args: &[&str], text: &str) -> Result<(), ()> {
 /// OSC 52 — ask the terminal emulator to place text on the system clipboard.
 fn copy_via_osc52(text: &str) -> Result<(), String> {
     const MAX: usize = 100_000;
-    let slice = if text.len() > MAX { &text[..MAX] } else { text };
+    // Truncate at a char boundary: `&text[..MAX]` panics when MAX lands inside a
+    // multi-byte UTF-8 sequence (e.g. a long log with Indonesian text / emoji).
+    let slice = truncate_on_char_boundary(text, MAX);
     let encoded = base64_encode(slice.as_bytes());
     let seq_bel = format!("\x1b]52;c;{encoded}\x07");
     let seq_st = format!("\x1b]52;c;{encoded}\x1b\\");
@@ -108,6 +110,17 @@ fn write_tty(bytes: &[u8]) -> Result<(), String> {
     let mut out = std::io::stdout();
     out.write_all(bytes).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())
+}
+
+fn truncate_on_char_boundary(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn base64_encode(data: &[u8]) -> String {
@@ -141,5 +154,13 @@ mod tests {
     #[test]
     fn base64_hello() {
         assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn truncates_on_char_boundary() {
+        // "é" is two bytes; cutting at byte 1 must not panic and must yield "".
+        assert_eq!(super::truncate_on_char_boundary("é", 1), "");
+        assert_eq!(super::truncate_on_char_boundary("aé", 2), "a");
+        assert_eq!(super::truncate_on_char_boundary("abc", 10), "abc");
     }
 }

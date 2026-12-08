@@ -192,7 +192,10 @@ pub fn watch_networkpolicies(
             }
             Ok(Event::Delete(np)) => WatchDelta::Remove(np.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -214,7 +217,10 @@ pub fn watch_pvcs(
             }
             Ok(Event::Delete(pvc)) => WatchDelta::Remove(pvc.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -233,7 +239,10 @@ pub fn watch_storageclasses(client: Client) -> impl futures::Stream<Item = Vec<R
             }
             Ok(Event::Delete(sc)) => WatchDelta::Remove(sc.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -255,7 +264,10 @@ pub fn watch_roles(
             }
             Ok(Event::Delete(role)) => WatchDelta::Remove(role.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -277,7 +289,10 @@ pub fn watch_rolebindings(
             }
             Ok(Event::Delete(rb)) => WatchDelta::Remove(rb.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -296,7 +311,10 @@ pub fn watch_clusterroles(client: Client) -> impl futures::Stream<Item = Vec<Res
             }
             Ok(Event::Delete(cr)) => WatchDelta::Remove(cr.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -315,7 +333,10 @@ pub fn watch_clusterrolebindings(client: Client) -> impl futures::Stream<Item = 
             }
             Ok(Event::Delete(crb)) => WatchDelta::Remove(crb.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);

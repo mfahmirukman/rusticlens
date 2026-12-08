@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -90,7 +91,10 @@ pub fn settings_path() -> PathBuf {
 fn dirs_home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| {
+            tracing::warn!("HOME is not set; using the temp directory for settings");
+            std::env::temp_dir()
+        })
 }
 
 pub fn load_settings() -> AppSettings {
@@ -98,7 +102,19 @@ pub fn load_settings() -> AppSettings {
     let Ok(content) = fs::read_to_string(&path) else {
         return AppSettings::default();
     };
-    serde_json::from_str(&content).unwrap_or_default()
+    match serde_json::from_str(&content) {
+        Ok(settings) => settings,
+        Err(err) => {
+            // Never fail silently: a corrupt file would otherwise wipe favorites,
+            // pinned contexts and the editor choice without a trace.
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "settings.json is invalid; using defaults"
+            );
+            AppSettings::default()
+        }
+    }
 }
 
 pub fn save_settings(settings: &AppSettings) -> std::io::Result<()> {
@@ -107,7 +123,38 @@ pub fn save_settings(settings: &AppSettings) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(settings)?;
-    fs::write(path, content)
+    write_atomic(&path, content.as_bytes())
+}
+
+/// Write through a per-process temp file and rename, so a crash or a concurrent
+/// GUI/TUI writer cannot leave a truncated settings/cache file behind.
+pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    if let Err(first) = fs::rename(&tmp, path) {
+        // Windows cannot replace an existing file with rename(); retry explicitly.
+        let _ = fs::remove_file(path);
+        if let Err(second) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(if second.kind() == std::io::ErrorKind::NotFound {
+                first
+            } else {
+                second
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Pick the namespace to use for `context`: saved choice if still valid, else first alphabetically.

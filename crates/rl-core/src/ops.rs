@@ -276,6 +276,9 @@ pub const LOG_INITIAL_TAIL_LINES: i64 = 500;
 pub const LOG_POLL_INTERVAL_SECS: u64 = 10;
 /// Must match `rl-app` log tab line cap (used to bound older-log API requests).
 pub const LOG_BUFFER_MAX_LINES: usize = 2_000;
+/// Hard caps for a single log API fetch, so a chatty pod cannot spike memory.
+const MAX_FETCH_LINES: usize = 5_000;
+const MAX_FETCH_BYTES: usize = 2_000_000;
 
 pub async fn fetch_pod_logs_tail(
     client: &Client,
@@ -286,12 +289,17 @@ pub async fn fetch_pod_logs_tail(
     tail_lines: i64,
 ) -> Result<Vec<String>> {
     let api: Api<Pod> = Api::namespaced(client.clone(), namespace);
-    let container = containers::resolve_container(client, namespace, pod_name, container).await?;
+    // Skip the extra API round-trip when the caller already resolved a container.
+    let container = match container {
+        Some(container) => container.to_string(),
+        None => containers::resolve_container(client, namespace, pod_name, None).await?,
+    };
 
     let params = LogParams {
         container: Some(container),
         follow: false,
         tail_lines: Some(tail_lines),
+        limit_bytes: Some(MAX_FETCH_BYTES as i64),
         timestamps,
         ..Default::default()
     };
@@ -308,12 +316,16 @@ pub async fn fetch_pod_logs_since(
     since_time: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<String>> {
     let api: Api<Pod> = Api::namespaced(client.clone(), namespace);
-    let container = containers::resolve_container(client, namespace, pod_name, container).await?;
+    let container = match container {
+        Some(container) => container.to_string(),
+        None => containers::resolve_container(client, namespace, pod_name, None).await?,
+    };
 
     let params = LogParams {
         container: Some(container),
         follow: false,
         since_time: Some(since_time),
+        limit_bytes: Some(MAX_FETCH_BYTES as i64),
         timestamps: true,
         ..Default::default()
     };
@@ -341,12 +353,17 @@ pub fn parse_log_line_timestamp(line: &str) -> Option<chrono::DateTime<chrono::U
         .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
-/// `sinceTime` for the next poll: last line timestamp + 1s (avoids duplicates).
+/// `sinceTime` for the next poll: last timestamped line + 1 ns.
+///
+/// The old cursor added a full second, which silently skipped every line that
+/// arrived in the same second as the previous poll. Scanning backwards also
+/// ignores non-timestamped lines (e.g. a truncation marker).
 pub fn since_time_after_lines(lines: &[String]) -> Option<chrono::DateTime<chrono::Utc>> {
-    let last = lines.last()?;
-    let mut stamp = parse_log_line_timestamp(last)?;
-    stamp += chrono::Duration::seconds(1);
-    Some(stamp)
+    lines
+        .iter()
+        .rev()
+        .find_map(|line| parse_log_line_timestamp(line))
+        .map(|stamp| stamp + chrono::Duration::nanoseconds(1))
 }
 
 /// Strip the leading RFC3339 timestamp for display when the user hides timestamps.
@@ -358,8 +375,11 @@ pub fn strip_log_timestamp(line: &str) -> &str {
 }
 
 /// Remove ANSI SGR/CSI escape sequences (colors, bold, etc.) from terminal output.
+///
+/// Operates on bytes and copies non-escape bytes verbatim, so UTF-8 (Indonesian
+/// text, emoji) survives instead of being turned into mojibake.
 pub fn strip_ansi_codes(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out: Vec<u8> = Vec::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -374,10 +394,10 @@ pub fn strip_ansi_codes(input: &str) -> String {
             }
             continue;
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -389,12 +409,19 @@ mod ansi_tests {
         let raw = "\x1b[1;4mhttp://example.com\x1b[0m";
         assert_eq!(strip_ansi_codes(raw), "http://example.com");
     }
+
+    #[test]
+    fn preserves_utf8_while_stripping() {
+        let raw = "\x1b[32mTransaksi — païd ✅\x1b[0m";
+        assert_eq!(strip_ansi_codes(raw), "Transaksi — païd ✅");
+    }
 }
 
 async fn read_log_lines(api: Api<Pod>, pod_name: &str, params: &LogParams) -> Result<Vec<String>> {
     let stream = api.log_stream(pod_name, params).await?;
     let mut lines = stream.lines();
     let mut out = Vec::new();
+    let mut bytes = 0usize;
 
     while let Some(line) = lines
         .next()
@@ -403,7 +430,14 @@ async fn read_log_lines(api: Api<Pod>, pod_name: &str, params: &LogParams) -> Re
         .map_err(|err| crate::error::Error::Message(err.to_string()))?
     {
         if !line.is_empty() {
+            bytes += line.len() + 1;
             out.push(line);
+            // Stop before a burst can balloon memory; the next poll resumes from
+            // the last real timestamp because the marker is skipped by the cursor.
+            if out.len() >= MAX_FETCH_LINES || bytes >= MAX_FETCH_BYTES {
+                out.push("… (log output truncated; poll again to continue)".to_string());
+                break;
+            }
         }
     }
 
@@ -521,11 +555,25 @@ pub async fn poll_multi_pod_logs(
     let mut since_by_pod: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>> =
         std::collections::HashMap::new();
 
-    for (i, pod_name) in pod_names.iter().enumerate() {
+    // Fetch every pod's initial tail concurrently: serial fetches make a 10s
+    // poll cycle impossible to finish with more than a handful of pods.
+    let tails = futures::future::join_all(pod_names.iter().map(|pod_name| {
+        let client = client.clone();
+        let namespace = namespace.to_string();
+        let pod_name = pod_name.clone();
+        async move {
+            let result =
+                fetch_pod_logs_tail(&client, &namespace, &pod_name, None, true, MULTI_TAIL).await;
+            (pod_name, result)
+        }
+    }))
+    .await;
+
+    for (i, (pod_name, result)) in tails.into_iter().enumerate() {
         let prefix = format!("[{pod_name}] ");
-        match fetch_pod_logs_tail(client, namespace, pod_name, None, true, MULTI_TAIL).await {
+        match result {
             Ok(lines) if lines.is_empty() => {
-                since_by_pod.insert(pod_name.clone(), fallback_log_since_time());
+                since_by_pod.insert(pod_name, fallback_log_since_time());
                 if tx
                     .send(format!("{prefix}(no recent log lines) [{}/{total}]", i + 1))
                     .await
@@ -537,7 +585,7 @@ pub async fn poll_multi_pod_logs(
             Ok(lines) => {
                 let next_since =
                     since_time_after_lines(&lines).unwrap_or_else(fallback_log_since_time);
-                since_by_pod.insert(pod_name.clone(), next_since);
+                since_by_pod.insert(pod_name, next_since);
                 for line in lines {
                     if tx.send(format!("{prefix}{line}")).await.is_err() {
                         return Ok(());
@@ -545,7 +593,7 @@ pub async fn poll_multi_pod_logs(
                 }
             }
             Err(err) => {
-                since_by_pod.insert(pod_name.clone(), fallback_log_since_time());
+                since_by_pod.insert(pod_name, fallback_log_since_time());
                 if tx
                     .send(format!(
                         "{prefix}failed to fetch tail: {} [{}/{total}]",
@@ -574,14 +622,25 @@ pub async fn poll_multi_pod_logs(
     loop {
         tokio::time::sleep(interval).await;
 
-        for pod_name in &pod_names {
-            let prefix = format!("[{pod_name}] ");
+        let results = futures::future::join_all(pod_names.iter().map(|pod_name| {
+            let client = client.clone();
+            let namespace = namespace.to_string();
+            let pod_name = pod_name.clone();
             let since = since_by_pod
-                .get(pod_name)
+                .get(&pod_name)
                 .copied()
                 .unwrap_or_else(fallback_log_since_time);
+            async move {
+                let result =
+                    fetch_pod_logs_since(&client, &namespace, &pod_name, None, since).await;
+                (pod_name, since, result)
+            }
+        }))
+        .await;
 
-            match fetch_pod_logs_since(client, namespace, pod_name, None, since).await {
+        for (pod_name, since, result) in results {
+            let prefix = format!("[{pod_name}] ");
+            match result {
                 Ok(new_lines) if new_lines.is_empty() => {}
                 Ok(new_lines) => {
                     if let Some(next) = since_time_after_lines(&new_lines) {
@@ -594,6 +653,8 @@ pub async fn poll_multi_pod_logs(
                     }
                 }
                 Err(err) => {
+                    // Keep the previous cursor so a transient error cannot skip logs.
+                    since_by_pod.entry(pod_name).or_insert(since);
                     if tx
                         .send(format!("{prefix}poll error: {}", err.user_message()))
                         .await
@@ -621,33 +682,47 @@ pub async fn stream_multi_pod_logs(
 /// Freelens/Lens-style interactive shell: prefer bash, then ash (Alpine), then sh.
 pub const POD_SHELL_WRAPPER: &str = "clear; (bash || ash || sh)";
 
+/// Quote one argument for a POSIX shell (for copyable `kubectl …` strings).
+fn shell_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
 pub fn kubectl_exec_command(namespace: &str, pod_name: &str, container: Option<&str>) -> String {
+    let ns = shell_quote(namespace);
+    let pod = shell_quote(pod_name);
     match container {
         Some(c) => format!(
-            "kubectl exec -it -n {namespace} {pod_name} -c {c} -- sh -c '{POD_SHELL_WRAPPER}'"
+            "kubectl exec -it -n {ns} {pod} -c {} -- sh -c '{POD_SHELL_WRAPPER}'",
+            shell_quote(c)
         ),
-        None => {
-            format!("kubectl exec -it -n {namespace} {pod_name} -- sh -c '{POD_SHELL_WRAPPER}'")
-        }
+        None => format!("kubectl exec -it -n {ns} {pod} -- sh -c '{POD_SHELL_WRAPPER}'"),
     }
 }
 
 pub fn kubectl_attach_command(namespace: &str, pod_name: &str, container: Option<&str>) -> String {
+    let ns = shell_quote(namespace);
+    let pod = shell_quote(pod_name);
     match container {
-        Some(c) => format!("kubectl attach -it -n {namespace} {pod_name} -c {c}"),
-        None => format!("kubectl attach -it -n {namespace} {pod_name}"),
+        Some(c) => format!("kubectl attach -it -n {ns} {pod} -c {}", shell_quote(c)),
+        None => format!("kubectl attach -it -n {ns} {pod}"),
     }
 }
 
 pub fn kubectl_edit_command(namespace: &str, resource_kind: &str, name: &str) -> String {
     format!(
-        "kubectl edit -n {namespace} {} {name}",
-        resource_kind.to_lowercase()
+        "kubectl edit -n {} {} {}",
+        shell_quote(namespace),
+        resource_kind.to_lowercase(),
+        shell_quote(name)
     )
 }
 
 pub fn kubectl_rollout_restart_command(namespace: &str, name: &str) -> String {
-    format!("kubectl rollout restart deployment/{name} -n {namespace}")
+    format!(
+        "kubectl rollout restart deployment/{} -n {}",
+        shell_quote(name),
+        shell_quote(namespace)
+    )
 }
 
 /// Default Job name for a manual CronJob trigger (`<cronjob>-manual-<UTC stamp>`).
@@ -789,8 +864,9 @@ pub async fn apply_yaml(
     client: &Client,
     default_namespace: &str,
     yaml: &str,
+    discovery: &Discovery,
+    force: bool,
 ) -> Result<Vec<String>> {
-    let discovery = Discovery::new(client.clone()).run().await?;
     let mut applied = Vec::new();
 
     for doc in serde_yaml::Deserializer::from_str(yaml) {
@@ -834,11 +910,20 @@ pub async fn apply_yaml(
             Api::<DynamicObject>::namespaced_with(client.clone(), &namespace, &ar)
         };
 
-        let pp = PatchParams::apply("rusticlens").force();
-        api.patch(&name, &pp, &Patch::Apply(json))
-            .await
-            .map_err(crate::error::Error::from)?;
-        applied.push(format!("{kind_str}/{name}"));
+        let pp = if force {
+            PatchParams::apply("rusticlens").force()
+        } else {
+            PatchParams::apply("rusticlens")
+        };
+        match api.patch(&name, &pp, &Patch::Apply(json)).await {
+            Ok(_) => applied.push(format!("{kind_str}/{name}")),
+            Err(err) => {
+                return Err(crate::error::Error::Message(format!(
+                    "applied [{}]; failed {kind_str}/{name}: {err}",
+                    applied.join(", ")
+                )));
+            }
+        }
     }
 
     Ok(applied)
@@ -864,7 +949,8 @@ mod tests {
     fn kubectl_exec_formats_command() {
         let cmd = kubectl_exec_command("default", "api-123", Some("app"));
         assert!(cmd.contains("kubectl exec"));
-        assert!(cmd.contains("-c app"));
+        assert!(cmd.contains("-c 'app'"));
+        assert!(cmd.contains("'api-123'"));
         assert!(cmd.contains("sh -c"));
         assert!(cmd.contains(POD_SHELL_WRAPPER));
     }

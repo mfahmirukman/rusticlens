@@ -355,6 +355,9 @@ pub struct TuiApp {
     pub focus: FocusPane,
     pub view_mode: ViewMode,
     pub rows: Vec<ResourceRow>,
+    /// (kind, store revision) last rendered from watches. Skips cloning unchanged
+    /// rows and forces a full replace when any column changes.
+    last_snapshot: Option<(ResourceKind, u64)>,
     pub selected: usize,
     pub contexts: Vec<String>,
     pub context_index: usize,
@@ -550,6 +553,7 @@ impl TuiApp {
             focus: FocusPane::Table,
             view_mode: ViewMode::Browser,
             rows: Vec::new(),
+            last_snapshot: None,
             selected: 0,
             contexts: disk_cache.contexts,
             context_index: 0,
@@ -884,24 +888,23 @@ impl TuiApp {
         }
     }
 
-    async fn apply_connected_manager(&mut self, manager: ClusterManager) {
+    async fn apply_connected_manager(&mut self, mut manager: ClusterManager) {
         // Mark connected before slow follow-up so the UI/input loop stays responsive.
         self.connection = ConnectionState::Connected;
         self.status_message = "Connected".into();
         self.error_message = None;
 
-        let shared = Arc::new(RwLock::new(manager));
-        let mut guard = shared.write().await;
-
-        let ctx = guard.context().to_string();
-        let active_ns = guard.namespace().to_string();
+        let ctx = manager.context().to_string();
+        let active_ns = manager.namespace().to_string();
         self.active_context = ctx.clone();
         self.active_namespace = active_ns.clone();
 
+        // Do the namespace call on the owned manager *before* sharing it: holding a
+        // write lock across the network await froze the UI on slow links.
         let namespaces = if let Some(cached) = self.namespaces_by_context.get(&ctx) {
             cached.clone()
         } else {
-            let listed = guard.list_namespaces().await.unwrap_or_default();
+            let listed = manager.list_namespaces().await.unwrap_or_default();
             self.update_namespace_cache(&ctx, listed.clone());
             listed
         };
@@ -909,21 +912,21 @@ impl TuiApp {
             .iter()
             .position(|n| n == active_ns.as_str())
             .unwrap_or(0);
-        self.crd_targets = guard.crd_targets().to_vec();
+        self.crd_targets = manager.crd_targets().to_vec();
         if self.active_kind == ResourceKind::Crd && !self.crd_targets.is_empty() {
             let target = self.crd_targets[self
                 .selected_crd_index
                 .min(self.crd_targets.len().saturating_sub(1))]
             .clone();
-            guard.set_selected_crd(Some(target));
+            manager.set_selected_crd(Some(target));
         }
         self.namespaces = namespaces;
         self.namespace_index = namespace_index;
         if !self.cluster_tabs.iter().any(|t| t == &ctx) {
             self.cluster_tabs.push(ctx.clone());
         }
-        drop(guard);
-        self.manager = Some(shared);
+        self.manager = Some(Arc::new(RwLock::new(manager)));
+        self.last_snapshot = None;
         self.sync_context_list().await;
         self.fire_plugins(&ctx);
         self.persist_ui_settings();
@@ -991,6 +994,7 @@ impl TuiApp {
         if kind.uses_watch() {
             if let Ok(guard) = manager.try_read() {
                 self.rows = guard.snapshot(kind).rows;
+                self.last_snapshot = None;
             }
             if self.selected >= self.rows.len() {
                 self.selected = self.rows.len().saturating_sub(1);
@@ -1072,9 +1076,20 @@ impl TuiApp {
             prev.handle.abort();
         }
         let work_kind = kind;
-        let handle = tokio::spawn(async move {
+        // Clone the scope under a brief read lock, then do the network call with
+        // no manager lock held (a slow Helm/CRD list must not block context switches).
+        let (client, namespace, selected_crd) = {
             let guard = manager.read().await;
-            guard.list_rows(work_kind).await
+            guard.list_scope()
+        };
+        let handle = tokio::spawn(async move {
+            ClusterManager::list_rows_in_scope(
+                &client,
+                &namespace,
+                work_kind,
+                selected_crd.as_ref(),
+            )
+            .await
         });
         self.kind_load = Some(KindLoad {
             kind,
@@ -1270,6 +1285,7 @@ impl TuiApp {
                     self.active_namespace = ns.clone();
                 }
                 self.rows = result.rows;
+                self.last_snapshot = None;
                 if self.selected >= self.rows.len() {
                     self.selected = self.rows.len().saturating_sub(1);
                 }
@@ -1303,6 +1319,7 @@ impl TuiApp {
             match manager.read().await.list_rows(kind).await {
                 Ok(rows) => {
                     self.rows = rows;
+                    self.last_snapshot = None;
                     self.error_message = None;
                     self.update_status_from_rows();
                 }
@@ -1334,21 +1351,25 @@ impl TuiApp {
         let Ok(guard) = manager.try_read() else {
             return;
         };
+        // Cheap revision check: avoid cloning the whole table every 50ms, and
+        // replace on *any* store change (ready/restarts/cpu/memory, not just name/status).
+        let revision = guard.revision();
+        let key = (kind, revision);
+        if self.last_snapshot == Some(key) {
+            return;
+        }
         let snapshot = guard.snapshot(kind);
         drop(guard);
-        if snapshot.rows.len() != self.rows.len()
-            || snapshot
-                .rows
-                .iter()
-                .zip(self.rows.iter())
-                .any(|(a, b)| a.name != b.name || a.status != b.status)
-        {
-            self.rows = snapshot.rows;
-            if self.selected >= self.rows.len() {
-                self.selected = self.rows.len().saturating_sub(1);
-            }
-            self.clamp_table_selection();
+        if snapshot.revision != revision {
+            // A newer update landed between revision() and snapshot(); retry next tick.
+            return;
         }
+        self.last_snapshot = Some(key);
+        self.rows = snapshot.rows;
+        if self.selected >= self.rows.len() {
+            self.selected = self.rows.len().saturating_sub(1);
+        }
+        self.clamp_table_selection();
     }
 
     pub fn move_selection(&mut self, delta: i32) {
@@ -1517,8 +1538,7 @@ impl TuiApp {
         }
         let ey = ey.min(self.screen_cells.len().saturating_sub(1));
         let mut out = String::new();
-        for y in sy..=ey {
-            let row = &self.screen_cells[y];
+        for (y, row) in self.screen_cells.iter().enumerate().take(ey + 1).skip(sy) {
             if row.is_empty() {
                 if y < ey {
                     out.push('\n');
@@ -1675,6 +1695,7 @@ impl TuiApp {
         }
         self.abort_lightweight_pending();
         self.active_kind = kind;
+        self.last_snapshot = None;
         self.sidebar_index = crate::ui::kind_sidebar_index(kind);
         self.selected = 0;
         self.detail_scroll = 0;
@@ -2180,6 +2201,7 @@ impl TuiApp {
             Ok(result) => {
                 self.context_index = self.contexts.iter().position(|c| c == context).unwrap_or(0);
                 self.active_context = context.to_string();
+                self.last_snapshot = None;
                 self.update_namespace_cache(context, result.namespaces);
                 self.namespace_index = result.namespace_index;
                 if let Some(manager) = self.manager.clone() {
@@ -2236,6 +2258,7 @@ impl TuiApp {
         match outcome {
             Ok(result) => {
                 self.active_namespace = namespace.to_string();
+                self.last_snapshot = None;
                 self.namespace_index = self
                     .namespaces
                     .iter()
@@ -3067,6 +3090,12 @@ impl LogView {
 
     /// Append one source line; wrap segments are added incrementally when cache is warm.
     fn push_line(&mut self, line: String) {
+        // Colored pod logs otherwise render raw `\x1b[32m…` escapes in the TUI.
+        let line = if line.contains('\x1b') {
+            rl_core::ops::strip_ansi_codes(&line)
+        } else {
+            line
+        };
         let source_idx = self.lines.len();
         let width = self.wrap_width.max(1);
         if self.wrap_cache_width == width {
@@ -3084,6 +3113,10 @@ impl LogView {
         if !self.search_query.is_empty() {
             self.matches_dirty = true;
         }
+        // Cap in `after_batch_ingest` so a burst trims once, not once per line.
+    }
+
+    fn after_batch_ingest(&mut self) {
         if self.lines.len() > LOG_BUFFER_MAX_LINES {
             let excess = self.lines.len() - LOG_BUFFER_MAX_LINES;
             self.lines.drain(0..excess);
@@ -3092,9 +3125,6 @@ impl LogView {
                 *src = src.saturating_sub(excess);
             }
         }
-    }
-
-    fn after_batch_ingest(&mut self) {
         self.ensure_wrap_cache();
         if self.matches_dirty {
             // Defer full rematch until paint if the query is active; cheap path when empty.
@@ -3264,19 +3294,28 @@ async fn refresh_work(
     context: String,
 ) -> RefreshOutcome {
     let contexts = ClusterManager::list_contexts().await?;
-    let mut guard = manager.write().await;
+    // Snapshot the scope, then do all network I/O without holding the write lock.
+    let (client, namespace, selected_crd) = {
+        let guard = manager.read().await;
+        guard.list_scope()
+    };
     if kind.uses_watch() {
+        // Stop/start the watch under a brief write lock; start_kind only spawns.
+        let mut guard = manager.write().await;
         guard.refresh_watch(kind).await?;
     }
-    let namespaces = guard.list_namespaces().await.unwrap_or_default();
-    let namespace_index = namespaces
-        .iter()
-        .position(|n| n == guard.namespace())
-        .unwrap_or(0);
-    if kind == ResourceKind::Crd {
-        // Caller may set CRD target separately; list_rows handles empty selection.
-    }
-    let rows = guard.list_rows(kind).await.unwrap_or_default();
+    let namespaces = ClusterManager::list_namespaces_for(&client)
+        .await
+        .unwrap_or_default();
+    let namespace_index = namespaces.iter().position(|n| n == &namespace).unwrap_or(0);
+    let rows = if kind.uses_watch() {
+        let guard = manager.read().await;
+        guard.snapshot(kind).rows
+    } else {
+        ClusterManager::list_rows_in_scope(&client, &namespace, kind, selected_crd.as_ref())
+            .await
+            .unwrap_or_default()
+    };
     let _ = context;
     Ok(RefreshResult {
         contexts,

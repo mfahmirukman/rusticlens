@@ -28,7 +28,7 @@ pub fn spawn_kubectl_port_forward(
         ResourceKind::Service => format!("service/{name}"),
         _ => format!("pod/{name}"),
     };
-    Command::new("kubectl")
+    let mut child = Command::new("kubectl")
         .args([
             "port-forward",
             "-n",
@@ -40,7 +40,18 @@ pub fn spawn_kubectl_port_forward(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| crate::error::Error::Message(err.to_string()))
+        .map_err(|err| crate::error::Error::Message(err.to_string()))?;
+
+    // Drain stderr: kubectl writes progress/errors there, and an unread pipe
+    // eventually fills (~64 KiB) and blocks the port-forward.
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            while matches!(stderr.read(&mut buf), Ok(n) if n > 0) {}
+        });
+    }
+    Ok(child)
 }
 
 fn kubectl_argv(

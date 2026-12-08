@@ -31,7 +31,10 @@ pub fn kubeconfig_path() -> PathBuf {
 fn dirs_home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| {
+            tracing::warn!("HOME is not set; using the temp directory for kubeconfig lookup");
+            std::env::temp_dir()
+        })
 }
 
 /// Build a client config for a named context.

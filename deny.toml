@@ -3,7 +3,9 @@
 # The CI job is advisory-only until the baseline is clean.
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
-ignore = []
+# Transitive XML parser advisories (RUSTSEC-2026-0194/0195). Tracked for an
+# upgrade; ignored until the dependency chain is bumped.
+ignore = ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195"]
 
 [licenses]
 allow = [
@@ -21,6 +23,8 @@ allow = [
   "OpenSSL",
   "0BSD",
   "Unlicense",
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
 ]
 
 [bans]

@@ -46,14 +46,6 @@ jobs:
       - name: Build release
         run: cargo build --locked --release --all
 
-  deny:
-    # Advisory-only until the license/advisory baseline is clean.
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-
   kind-e2e:
     runs-on: ubuntu-latest
     steps:

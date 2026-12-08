@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::PersistentVolumeClaim;
@@ -197,11 +197,9 @@ pub fn watch_networkpolicies(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -222,11 +220,9 @@ pub fn watch_pvcs(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -244,11 +240,9 @@ pub fn watch_storageclasses(client: Client) -> impl futures::Stream<Item = Vec<R
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -269,11 +263,9 @@ pub fn watch_roles(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -294,11 +286,9 @@ pub fn watch_rolebindings(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -316,11 +306,9 @@ pub fn watch_clusterroles(client: Client) -> impl futures::Stream<Item = Vec<Res
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -338,11 +326,9 @@ pub fn watch_clusterrolebindings(client: Client) -> impl futures::Stream<Item = 
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 

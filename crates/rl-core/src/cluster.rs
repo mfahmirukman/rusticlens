@@ -138,6 +138,7 @@ impl ClusterManager {
         let namespaces = Self::list_namespaces_best_effort(&client).await;
         let namespace = pick_namespace_for_context(context, &namespaces);
 
+        self.plugins.notify_disconnected(&self.context);
         self.watch.stop_all().await;
         self.client = client;
         self.discovery = OnceCell::new();
@@ -203,8 +204,17 @@ impl ClusterManager {
         self.watch.snapshot(kind)
     }
 
-    pub fn revision(&self) -> u64 {
-        self.watch.revision()
+    pub fn revision(&self, kind: ResourceKind) -> u64 {
+        self.watch.revision(kind)
+    }
+
+    pub fn drain_watch_events(&self) -> Vec<String> {
+        self.watch.drain_events()
+    }
+
+    /// Notify plugins that the current context is being left (used on quit).
+    pub fn notify_disconnected(&self) {
+        self.plugins.notify_disconnected(&self.context);
     }
 
     pub async fn list_rows(&self, kind: ResourceKind) -> Result<Vec<crate::ResourceRow>> {
@@ -257,6 +267,7 @@ impl ClusterManager {
         Ok(())
     }
 
+    /// Revealed YAML — used by the edit flow so saving preserves secret data.
     pub async fn resource_yaml(&self, kind: ResourceKind, name: &str) -> Result<String> {
         ops::get_resource_yaml(
             &self.client,
@@ -264,6 +275,24 @@ impl ClusterManager {
             kind,
             name,
             self.selected_crd.as_ref(),
+            true,
+        )
+        .await
+    }
+
+    /// Masked YAML — used by describe so Secrets are not displayed in the clear.
+    pub async fn resource_yaml_masked(&self, kind: ResourceKind, name: &str) -> Result<String> {
+        let reveal = matches!(
+            std::env::var("RUSTICLENS_REVEAL_SECRETS").as_deref(),
+            Ok("1" | "true" | "TRUE" | "yes" | "YES")
+        );
+        ops::get_resource_yaml(
+            &self.client,
+            &self.namespace,
+            kind,
+            name,
+            self.selected_crd.as_ref(),
+            reveal,
         )
         .await
     }
@@ -438,6 +467,13 @@ impl ClusterManager {
 
     fn save_scope_cache(&mut self) {
         let key = self.scope_key();
+        // Bound the per-context/namespace snapshot cache (each entry holds rows).
+        const SCOPE_CACHE_MAX: usize = 32;
+        if self.scope_cache.len() >= SCOPE_CACHE_MAX && !self.scope_cache.contains_key(&key) {
+            if let Some(oldest) = self.scope_cache.keys().next().cloned() {
+                self.scope_cache.remove(&oldest);
+            }
+        }
         self.scope_cache.insert(key, self.watch.all_snapshots());
         self.crd_cache
             .insert(self.context.clone(), self.crd_targets.clone());

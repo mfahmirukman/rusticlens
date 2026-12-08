@@ -6,3 +6,8 @@
 .vscode/
 *.swp
 *.swo
+
+# local build artifacts
+/rusticlens
+/rusticlens-tui
+/rusticlens-*.tar.gz

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -97,7 +98,27 @@ fn dirs_home() -> PathBuf {
         })
 }
 
+fn settings_cache() -> &'static Mutex<Option<AppSettings>> {
+    static CACHE: OnceLock<Mutex<Option<AppSettings>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// In-process cache: the TUI reads settings on many UI actions, so avoid a
+/// disk read + JSON parse each time. `save_settings` refreshes it.
 pub fn load_settings() -> AppSettings {
+    if let Ok(guard) = settings_cache().lock() {
+        if let Some(settings) = guard.as_ref() {
+            return settings.clone();
+        }
+    }
+    let settings = read_settings_from_disk();
+    if let Ok(mut guard) = settings_cache().lock() {
+        *guard = Some(settings.clone());
+    }
+    settings
+}
+
+fn read_settings_from_disk() -> AppSettings {
     let path = settings_path();
     let Ok(content) = fs::read_to_string(&path) else {
         return AppSettings::default();
@@ -123,7 +144,11 @@ pub fn save_settings(settings: &AppSettings) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(settings)?;
-    write_atomic(&path, content.as_bytes())
+    write_atomic(&path, content.as_bytes())?;
+    if let Ok(mut guard) = settings_cache().lock() {
+        *guard = Some(settings.clone());
+    }
+    Ok(())
 }
 
 /// Write through a per-process temp file and rename, so a crash or a concurrent

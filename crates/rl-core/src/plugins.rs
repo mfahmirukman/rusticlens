@@ -6,6 +6,9 @@ use crate::error::Result as CoreResult;
 pub trait RusticlensPlugin: Send + Sync {
     fn name(&self) -> &str;
     fn on_cluster_connected(&self, context: &str) -> Result<(), String>;
+    fn on_cluster_disconnected(&self, _context: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub struct PluginRegistry {
@@ -27,6 +30,14 @@ impl PluginRegistry {
         for plugin in &self.plugins {
             if let Err(err) = plugin.on_cluster_connected(context) {
                 tracing::warn!("plugin {} error: {err}", plugin.name());
+            }
+        }
+    }
+
+    pub fn notify_disconnected(&self, context: &str) {
+        for plugin in &self.plugins {
+            if let Err(err) = plugin.on_cluster_disconnected(context) {
+                tracing::warn!("plugin {} disconnect error: {err}", plugin.name());
             }
         }
     }

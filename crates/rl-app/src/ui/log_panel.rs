@@ -388,12 +388,12 @@ pub fn show_tab_content(
                                 };
                                 let line = lines.get(line_idx).map(String::as_str);
                                 if let Some(line) = line {
+                                    // Lines are ANSI-stripped at ingest; only the
+                                    // timestamp prefix is conditional per render.
                                     let shown = if state.show_timestamps {
-                                        rl_core::ops::strip_ansi_codes(line)
+                                        line.to_string()
                                     } else {
-                                        rl_core::ops::strip_ansi_codes(
-                                            rl_core::ops::strip_log_timestamp(line),
-                                        )
+                                        rl_core::ops::strip_log_timestamp(line).to_string()
                                     };
                                     let is_current = current_line_idx == Some(line_idx);
                                     let response = ui.horizontal_wrapped(|ui| {

@@ -1,6 +1,6 @@
 mod features;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Child;
 use std::sync::Arc;
 
@@ -274,6 +274,8 @@ pub struct LogView {
     pub search_query: String,
     pub match_rows: Vec<usize>,
     pub match_cursor: usize,
+    /// Whether to render the API timestamp prefix (toggle with `t`).
+    pub show_timestamps: bool,
     matches_dirty: bool,
     pub error: Option<String>,
     /// Source line index to highlight after yank (all wrapped segments).
@@ -388,6 +390,9 @@ pub struct TuiApp {
     /// Drag selection in terminal coordinates (`line` = row, `col` = column).
     pub screen_selection: Option<TextSelection>,
     pub status_message: String,
+    /// Recent background events (watch restarts, port-forward death) surfaced
+    /// in the footer/status line. Capped at 100.
+    pub notifications: VecDeque<String>,
     pub error_message: Option<String>,
     pub crd_targets: Vec<CrdTarget>,
     pub selected_crd_index: usize,
@@ -579,6 +584,7 @@ impl TuiApp {
             screen_cells: Vec::new(),
             screen_selection: None,
             status_message: String::new(),
+            notifications: VecDeque::new(),
             error_message: None,
             crd_targets: Vec::new(),
             selected_crd_index: 0,
@@ -1121,6 +1127,16 @@ impl TuiApp {
         match handle.await {
             Ok(Ok(rows)) => {
                 let key = (kind, self.active_namespace.clone(), crd_name.clone());
+                // Bound the non-watch row cache (Helm/CRD) so many namespaces do
+                // not grow it without limit.
+                const KIND_CACHE_MAX: usize = 64;
+                if self.kind_row_cache.len() >= KIND_CACHE_MAX
+                    && !self.kind_row_cache.contains_key(&key)
+                {
+                    if let Some(oldest) = self.kind_row_cache.keys().next().cloned() {
+                        self.kind_row_cache.remove(&oldest);
+                    }
+                }
                 self.kind_row_cache.insert(key, rows.clone());
                 if self.active_kind == kind {
                     self.rows = rows;
@@ -1340,6 +1356,51 @@ impl TuiApp {
         }
     }
 
+    pub fn push_notification(&mut self, message: String) {
+        self.status_message = format!("⚠ {message}");
+        self.notifications.push_back(message);
+        while self.notifications.len() > 100 {
+            self.notifications.pop_front();
+        }
+    }
+
+    /// Surface background watch restarts (previously only written to the log).
+    pub fn poll_notifications(&mut self) {
+        let Some(manager) = self.manager.clone() else {
+            return;
+        };
+        let messages = {
+            let Ok(guard) = manager.try_read() else {
+                return;
+            };
+            guard.drain_watch_events()
+        };
+        for message in messages {
+            self.push_notification(message);
+        }
+    }
+
+    /// Detect kubectl port-forward processes that exited on their own.
+    pub fn poll_port_forward_health(&mut self) {
+        let mut dead = Vec::new();
+        for (id, session) in self.port_forwards.iter_mut() {
+            if let PortForwardSession::Kubectl(child) = session {
+                match child.try_wait() {
+                    Ok(Some(status)) => dead.push((*id, status.to_string())),
+                    Err(err) => dead.push((*id, err.to_string())),
+                    Ok(None) => {}
+                }
+            }
+        }
+        for (id, status) in dead {
+            if let Some(session) = self.port_forwards.remove(&id) {
+                session.stop();
+            }
+            self.port_forward_entries.retain(|entry| entry.id != id);
+            self.push_notification(format!("port-forward #{id} exited ({status})"));
+        }
+    }
+
     pub fn poll_snapshots(&mut self) {
         let Some(manager) = self.manager.as_ref() else {
             return;
@@ -1353,7 +1414,7 @@ impl TuiApp {
         };
         // Cheap revision check: avoid cloning the whole table every 50ms, and
         // replace on *any* store change (ready/restarts/cpu/memory, not just name/status).
-        let revision = guard.revision();
+        let revision = guard.revision(kind);
         let key = (kind, revision);
         if self.last_snapshot == Some(key) {
             return;
@@ -2746,6 +2807,7 @@ impl TuiApp {
             search_query: String::new(),
             match_rows: Vec::new(),
             match_cursor: 0,
+            show_timestamps: true,
             matches_dirty: false,
             error: None,
             highlight_source: None,
@@ -2783,6 +2845,7 @@ impl TuiApp {
             search_query: String::new(),
             match_rows: Vec::new(),
             match_cursor: 0,
+            show_timestamps: true,
             matches_dirty: false,
             error: None,
             highlight_source: None,
@@ -2811,6 +2874,15 @@ impl TuiApp {
         };
         log.follow = true;
         log.scroll_to_bottom();
+    }
+
+    /// Toggle the API timestamp prefix in the log view (`t`).
+    pub fn log_toggle_timestamps(&mut self) {
+        let Some(log) = self.log_view.as_mut() else {
+            return;
+        };
+        log.show_timestamps = !log.show_timestamps;
+        log.invalidate_wrap_cache();
     }
 
     pub fn log_toggle_follow(&mut self) {
@@ -3041,7 +3113,15 @@ impl LogView {
 
     fn rebuild_wrap_cache(&mut self) {
         let width = self.wrap_width.max(1);
-        let (wrapped, sources) = wrap_log_lines_with_sources(&self.lines, width);
+        let display: Vec<String> = if self.show_timestamps {
+            self.lines.clone()
+        } else {
+            self.lines
+                .iter()
+                .map(|line| rl_core::ops::strip_log_timestamp(line).to_string())
+                .collect()
+        };
+        let (wrapped, sources) = wrap_log_lines_with_sources(&display, width);
         self.wrapped_cache = wrapped;
         self.wrapped_sources = sources;
         self.wrap_cache_width = width;
@@ -3099,10 +3179,15 @@ impl LogView {
         let source_idx = self.lines.len();
         let width = self.wrap_width.max(1);
         if self.wrap_cache_width == width {
+            let display = if self.show_timestamps {
+                line.as_str()
+            } else {
+                rl_core::ops::strip_log_timestamp(&line)
+            };
             append_wrapped_line(
                 &mut self.wrapped_cache,
                 &mut self.wrapped_sources,
-                &line,
+                display,
                 source_idx,
                 width,
             );
@@ -3252,7 +3337,7 @@ async fn load_detail_work(
     let guard = manager.read().await;
     match tab {
         DetailTab::Describe => Ok(LoadDetailResult::Describe(
-            guard.resource_yaml(kind, name).await?,
+            guard.resource_yaml_masked(kind, name).await?,
         )),
         DetailTab::Events => {
             let events = guard.resource_events(kind, name).await?;

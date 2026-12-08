@@ -189,10 +189,10 @@ Or Finder: right-click → **Open** → **Open**.
 These are current behavioral limits worth knowing before daily use:
 
 ### Port-forward
-- **Fixed ports** — palette “Start port-forward” always uses `localhost:8080 → :80` (no port picker yet).
+- **Fixed default ports** — “Start port-forward” uses `localhost:8080 → :80` by default (no port picker yet).
 - **Pods only (native)** — kube-rs port-forward works for pods. **Services** always use a kubectl subprocess.
-- **kubectl fallback not tracked** — when port-forward falls back to kubectl, the UI “Stop” button removes the entry but **does not kill** the background `kubectl port-forward` process. Use `pkill -f "kubectl port-forward"` or restart the app if needed.
-- **Single local bind** — if port 8080 is already in use, forward setup fails.
+- **Self-exit detection** — Stop now kills and waits for the kubectl fallback. A forward that exits on its own is removed and reported in the footer (`[!N]`); automatic re-forwarding is not implemented.
+- **Single local bind** — if the local port is already in use, forward setup fails with the bind error.
 
 ### Embedded shell
 - **Not a full terminal** — line-based stdout/stderr in a text window; no PTY, no raw mode, no resize signal.
@@ -200,8 +200,9 @@ These are current behavioral limits worth knowing before daily use:
 - **One session** — only one embedded exec at a time.
 
 ### Logs
-- **Polling, not streaming** — new log lines are fetched on a ~10s interval (Freelens-style `sinceTime` polling), not a live Kubernetes watch stream. The TUI new-terminal pop-out is the exception: it runs real `kubectl logs -f`, so it needs `kubectl` on PATH and `pods/log` RBAC.
-- **Large logs** — “load older” chunks are capped; very chatty pods may feel sluggish.
+- **Single-pod streams, multi-pod polls** — a single pod uses a live follow stream; service/multi-pod logs use `sinceTime` polling (default 10s, override with `RUSTICLENS_LOG_POLL_SECS`). The TUI pop-out runs real `kubectl logs -f` and needs `pods/log` RBAC.
+- **Timestamp toggle** — press `t` in the log view to hide/show the API timestamp prefix.
+- **Large logs** — each fetch is capped (lines/bytes) with a truncation marker; “load older” chunks are capped; very chatty pods may still feel sluggish.
 - **Copy needs a clipboard backend** — see [Clipboard (TUI yank / copy)](#clipboard-tui-yank--copy); with `--mouse`, the terminal’s native select→copy is unavailable while the TUI is open. Workarounds: hold **Shift** while selecting/right-clicking to bypass mouse reporting (VTE terminals such as Tilix and GNOME Terminal), or run with `--no-mouse`.
 - **Mouse leak / phantom typing** — tracking is **on by default**. Quit/`kill` (SIGTERM) restore mouse modes; a tiny watchdog also clears them after hard kills (`kill -9`). If you still see `65;37;36M`-style junk, run `printf '\e[?1000l\e[?1002l\e[?1003l\e[?1006l'` or `reset`, or start with `--no-mouse`.
 
@@ -214,8 +215,8 @@ These are current behavioral limits worth knowing before daily use:
 - **Helm releases** — listed from Helm ownership secrets in the **current namespace** only (not cluster-wide release inventory).
 
 ### Plugins
-- **Shell hooks only** — no WASM or native library plugins; no `on_disconnect` or UI extension points.
-- **Fire-and-forget** — `on_connect` spawns `sh -c` with no output capture or error surfacing in the app.
+- **Shell hooks only** — no WASM or native library plugins or UI extension points. `on_connect` and `on_disconnect` hooks are supported.
+- **Background hooks** — hooks run via `sh -c`, are reaped (no zombies), capped at 60s, and their output is appended to `~/.cache/rusticlens/plugins/<name>.log`; exit status is logged.
 
 ### External terminal
 - Requires a supported emulator on `PATH`. The emulator hosting the session is preferred when detected (Tilix, GNOME Terminal / KGX / Ptyxis, Konsole, kitty, Alacritty, WezTerm, Ghostty, foot, xfce4-terminal, Terminator, st, urxvt, LXTerminal, xterm); otherwise common emulators are tried. If none is found, use **Copy kubectl exec** or the embedded shell.
@@ -225,14 +226,28 @@ These are current behavioral limits worth knowing before daily use:
 - Flatpak / Debian / Homebrew files under `packaging/` are **scaffolds** — not published to Flathub, apt repos, or Homebrew core yet.
 
 ### General
-- **Early-stage** — error handling and edge cases (RBAC denied, stale watches, very large clusters) are still being hardened.
-- **No automated E2E tests** against a live cluster in CI; manual verification with kind/minikube is recommended after changes.
+- **Early-stage** — error handling and edge cases (RBAC denied, very large clusters) are still being hardened. Watches now restart with capped backoff and failures are surfaced in the footer.
+- **No automated E2E tests** against a live cluster in CI; manual verification with kind/minikube is recommended after changes. TUI render smoke tests and a pinned toolchain are in place.
 
 Please [open an issue](https://github.com/mfahmirukman/rusticlens/issues) if you hit something not listed here.
 
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RUSTICLENS_LOG_POLL_SECS` | Multi-pod log poll interval (default `10`). |
+| `RUSTICLENS_EXEC_INTERACTIVE=1` | Allow kube exec auth plugins to prompt (device-code/browser). Off by default so the TUI keeps stdin. |
+| `RUSTICLENS_REVEAL_SECRETS=1` | Show Secret values in the describe view instead of `<redacted>`. |
+| `RUSTICLENS_TERMINAL` | Terminal emulator binary for external pop-outs. |
+| `RUSTICLENS_NO_MOUSE` / `RUSTICLENS_MOUSE` | Disable/enable mouse tracking (also `--no-mouse` / `--mouse`). |
+| `RUST_LOG` | `tracing` filter for `~/.cache/rusticlens/tui.log`. |
+
+Diagnostics: `rusticlens-tui --doctor` prints local environment/tool checks (no cluster connection);
+`rusticlens-tui --check-update` compares the installed version with the latest GitHub release.
+
 ## Requirements
 
-- Rust 1.75+ (only if building from source)
+- Rust **1.100.0** (pinned via `rust-toolchain.toml`; only if building from source)
 - A valid `~/.kube/config` (or `KUBECONFIG`)
 - `kubectl` on PATH — optional for most GUI flows if native port-forward stays enabled; still needed for service port-forward, external terminal, and kubectl fallback
 - Access to a Kubernetes cluster

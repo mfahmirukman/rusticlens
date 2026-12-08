@@ -87,6 +87,12 @@ pub fn draw(frame: &mut Frame, app: &mut TuiApp) {
 /// on-screen text (header, sidebar, table, detail, overlays, logs) can be copied.
 pub fn capture_and_paint_selection(frame: &mut Frame, app: &mut TuiApp) {
     let area = frame.area();
+    // Only snapshot the screen while a selection exists. The old code allocated
+    // a String for every cell on every frame even when nothing was selected.
+    let Some(sel) = app.screen_selection else {
+        app.screen_cells.clear();
+        return;
+    };
     let buf = frame.buffer_mut();
     let mut cells = Vec::with_capacity(area.height as usize);
     for y in area.top()..area.bottom() {
@@ -102,9 +108,6 @@ pub fn capture_and_paint_selection(frame: &mut Frame, app: &mut TuiApp) {
     }
     app.screen_cells = cells;
 
-    let Some(sel) = app.screen_selection else {
-        return;
-    };
     let ((sy, sx), (ey, ex)) = sel.normalized();
     let c = colors(app);
     let style = Style::default()
@@ -891,6 +894,9 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &TuiApp) {
     };
     if !app.port_forward_entries.is_empty() {
         text.push_str(&format!(" | PF:{}", app.port_forward_entries.len()));
+    }
+    if !app.notifications.is_empty() {
+        text.push_str(&format!(" | [!{}]", app.notifications.len()));
     }
 
     let footer = Paragraph::new(text).style(Style::default().fg(c.muted));
@@ -2047,5 +2053,27 @@ mod tests {
             .unwrap();
         assert!(crd < helm, "Crd must render above HelmRelease");
         assert_eq!(helm, kinds.len() - 1, "HelmRelease must be last");
+    }
+
+    #[test]
+    fn renders_disconnected_screen_without_panicking() {
+        use crate::app::{ConnectionState, TuiApp};
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = TuiApp::new();
+        app.connection = ConnectionState::Failed("boom".into());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..30 {
+            for x in 0..100 {
+                if let Some(cell) = buffer.cell((x, y)) {
+                    text.push_str(cell.symbol());
+                }
+            }
+        }
+        assert!(text.contains("Failed to connect"), "screen text: {text:?}");
     }
 }

@@ -128,31 +128,24 @@ impl WatchController {
             let _ = w.cancel_tx.send(true);
             w.task.abort();
         }
-    }
-
-    pub async fn stop_all(&mut self) {
-        let kinds: Vec<ResourceKind> = self.watches.keys().copied().collect();
-        for kind in kinds {
-            self.stop_kind(kind).await;
-        }
-    }
-
-    pub fn all_snapshots(&self) -> HashMap<ResourceKind, ResourceSnapshot> {
-        ResourceKind::ALL
-            .iter()
-            .filter(|k| k.uses_watch())
-            .map(|&kind| (kind, self.snapshot(kind)))
-            .collect()
-    }
-
-    pub fn restore_snapshots(&mut self, snapshots: HashMap<ResourceKind, ResourceSnapshot>) {
+        // Free rows for a kind we no longer watch. Without this, every visited
+        // kind/namespace accumulated another Vec<ResourceRow> for the session.
         let mut guard = self
             .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (kind, snap) in snapshots {
-            apply_rows(&mut guard, kind, snap.rows);
-            *guard.revisions.entry(kind).or_insert(0) += 1;
+        apply_rows(&mut guard, kind, Vec::new());
+        *guard.revisions.entry(kind).or_insert(0) += 1;
+    }
+
+    pub async fn stop_all(&mut self) {
+        let kinds: Vec<ResourceKind> = ResourceKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| kind.uses_watch())
+            .collect();
+        for kind in kinds {
+            self.stop_kind(kind).await;
         }
     }
 

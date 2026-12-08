@@ -99,7 +99,7 @@ impl TuiApp {
                 let key = (kind, self.active_namespace.clone(), crd_name.clone());
                 // Bound the non-watch row cache (Helm/CRD) so many namespaces do
                 // not grow it without limit.
-                const KIND_CACHE_MAX: usize = 64;
+                const KIND_CACHE_MAX: usize = 4;
                 if self.kind_row_cache.len() >= KIND_CACHE_MAX
                     && !self.kind_row_cache.contains_key(&key)
                 {

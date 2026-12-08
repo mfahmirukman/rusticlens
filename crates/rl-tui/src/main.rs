@@ -41,7 +41,7 @@ const MOUSE_ENABLE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const MOUSE_DISABLE: &[u8] =
     b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1015l\x1b[?1001l\x1b[?1004l\x1b[?2004l";
 
-#[tokio::main]
+#[tokio::main(worker_threads = 2)]
 async fn main() -> io::Result<()> {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("rusticlens-tui {}", env!("CARGO_PKG_VERSION"));

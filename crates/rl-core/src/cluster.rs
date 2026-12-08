@@ -21,12 +21,6 @@ use crate::settings::{
 };
 use crate::store::{ResourceSnapshot, WatchController};
 
-#[derive(Clone, Hash, PartialEq, Eq)]
-struct ScopeKey {
-    context: String,
-    namespace: String,
-}
-
 /// Manages cluster connection, namespace selection, and resource watches.
 pub struct ClusterManager {
     context: String,
@@ -36,7 +30,6 @@ pub struct ClusterManager {
     crd_targets: Vec<CrdTarget>,
     selected_crd: Option<CrdTarget>,
     plugins: PluginRegistry,
-    scope_cache: HashMap<ScopeKey, HashMap<ResourceKind, ResourceSnapshot>>,
     crd_cache: HashMap<String, Vec<CrdTarget>>,
     /// Cached API discovery for server-side apply; reset on context switch.
     discovery: OnceCell<Discovery>,
@@ -92,7 +85,6 @@ impl ClusterManager {
             crd_targets,
             selected_crd: None,
             plugins,
-            scope_cache: HashMap::new(),
             crd_cache: HashMap::new(),
             discovery: OnceCell::new(),
         };
@@ -101,7 +93,6 @@ impl ClusterManager {
             .insert(context.to_string(), manager.crd_targets.clone());
         remember_namespace_for_context(context, &manager.namespace);
         manager.plugins.notify_connected(context);
-        manager.restore_scope_cache();
         manager.set_active_kind(active_kind).await?;
         Ok(manager)
     }
@@ -131,8 +122,6 @@ impl ClusterManager {
     }
 
     pub async fn switch_context(&mut self, context: &str, active_kind: ResourceKind) -> Result<()> {
-        self.save_scope_cache();
-
         let config = config_for_context(context).await?;
         let client = Client::try_from(config).map_err(auth_hint)?;
         let namespaces = Self::list_namespaces_best_effort(&client).await;
@@ -156,7 +145,6 @@ impl ClusterManager {
 
         self.plugins.notify_connected(context);
         remember_namespace_for_context(context, &self.namespace);
-        self.restore_scope_cache();
         self.set_active_kind(active_kind).await
     }
 
@@ -168,11 +156,9 @@ impl ClusterManager {
         if namespace == self.namespace {
             return Ok(());
         }
-        self.save_scope_cache();
         self.watch.stop_all().await;
         self.namespace = namespace.clone();
         remember_namespace_for_context(&self.context, &self.namespace);
-        self.restore_scope_cache();
         self.set_active_kind(active_kind).await
     }
 
@@ -464,34 +450,6 @@ impl ClusterManager {
                 let _ = err_tx.send(message).await;
             }
         })
-    }
-
-    fn scope_key(&self) -> ScopeKey {
-        ScopeKey {
-            context: self.context.clone(),
-            namespace: self.namespace.clone(),
-        }
-    }
-
-    fn save_scope_cache(&mut self) {
-        let key = self.scope_key();
-        // Bound the per-context/namespace snapshot cache (each entry holds rows).
-        const SCOPE_CACHE_MAX: usize = 32;
-        if self.scope_cache.len() >= SCOPE_CACHE_MAX && !self.scope_cache.contains_key(&key) {
-            if let Some(oldest) = self.scope_cache.keys().next().cloned() {
-                self.scope_cache.remove(&oldest);
-            }
-        }
-        self.scope_cache.insert(key, self.watch.all_snapshots());
-        self.crd_cache
-            .insert(self.context.clone(), self.crd_targets.clone());
-    }
-
-    fn restore_scope_cache(&mut self) {
-        let key = self.scope_key();
-        if let Some(snapshots) = self.scope_cache.get(&key).cloned() {
-            self.watch.restore_snapshots(snapshots);
-        }
     }
 
     async fn list_namespaces_best_effort(client: &Client) -> Vec<String> {

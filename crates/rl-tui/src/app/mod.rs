@@ -1538,8 +1538,7 @@ impl TuiApp {
         }
         let ey = ey.min(self.screen_cells.len().saturating_sub(1));
         let mut out = String::new();
-        for y in sy..=ey {
-            let row = &self.screen_cells[y];
+        for (y, row) in self.screen_cells.iter().enumerate().take(ey + 1).skip(sy) {
             if row.is_empty() {
                 if y < ey {
                     out.push('\n');

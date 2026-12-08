@@ -189,10 +189,10 @@ Or Finder: right-click → **Open** → **Open**.
 These are current behavioral limits worth knowing before daily use:
 
 ### Port-forward
-- **Fixed default ports** — “Start port-forward” uses `localhost:8080 → :80` by default (no port picker yet).
+- **Port picker** — “Start port-forward” prompts for local and remote ports (remote defaults to the service/pod port).
 - **Pods only (native)** — kube-rs port-forward works for pods. **Services** always use a kubectl subprocess.
-- **Self-exit detection** — Stop now kills and waits for the kubectl fallback. A forward that exits on its own is removed and reported in the footer (`[!N]`); automatic re-forwarding is not implemented.
-- **Single local bind** — if the local port is already in use, forward setup fails with the bind error.
+- **Auto-restart** — a kubectl forward that exits (pod restart/transient disconnect) is restarted up to 3 times and reported in the footer (`[!N]`); after that it is stopped and removed. Stop kills and waits for the child.
+- **Local bind** — if the local port is already in use, forward setup fails with the bind error.
 
 ### Embedded shell
 - **Not a full terminal** — line-based stdout/stderr in a text window; no PTY, no raw mode, no resize signal.

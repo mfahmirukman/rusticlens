@@ -53,3 +53,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  kind-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: helm/kind-action@v1
+      - name: Kind API smoke
+        env:
+          RUSTICLENS_KIND_E2E: "1"
+        run: cargo test --locked -p rl-core --test kind_smoke -- --ignored --nocapture

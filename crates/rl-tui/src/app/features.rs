@@ -674,8 +674,18 @@ impl TuiApp {
                     local_port,
                     remote_port,
                 };
-                self.port_forwards
-                    .insert(id, PortForwardSession::Kubectl(child));
+                self.port_forwards.insert(
+                    id,
+                    PortForwardSession::Kubectl(crate::app::KubectlForward {
+                        child,
+                        namespace: namespace.clone(),
+                        kind,
+                        name: name.clone(),
+                        local_port,
+                        remote_port,
+                        restarts: 0,
+                    }),
+                );
                 self.port_forward_entries.push(PortForwardEntry {
                     id: info.id,
                     label: info.label,

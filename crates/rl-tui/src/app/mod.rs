@@ -163,18 +163,30 @@ pub enum SettingsCursor {
     Editor,
 }
 
+/// A kubectl port-forward child plus the spec needed to restart it after a pod
+/// restart or transient disconnect.
+pub struct KubectlForward {
+    pub child: Child,
+    pub namespace: String,
+    pub kind: ResourceKind,
+    pub name: String,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub restarts: u8,
+}
+
 pub enum PortForwardSession {
     Native(PortForwardHandle),
-    Kubectl(Child),
+    Kubectl(KubectlForward),
 }
 
 impl PortForwardSession {
     pub fn stop(self) {
         match self {
             PortForwardSession::Native(handle) => handle.stop(),
-            PortForwardSession::Kubectl(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
+            PortForwardSession::Kubectl(mut forward) => {
+                let _ = forward.child.kill();
+                let _ = forward.child.wait();
             }
         }
     }
@@ -1380,16 +1392,43 @@ impl TuiApp {
         }
     }
 
-    /// Detect kubectl port-forward processes that exited on their own.
+    /// Detect kubectl port-forward processes that exited on their own, restarting
+    /// them up to three times (pods restarting / transient disconnects).
     pub fn poll_port_forward_health(&mut self) {
         let mut dead = Vec::new();
+        let mut notes = Vec::new();
         for (id, session) in self.port_forwards.iter_mut() {
-            if let PortForwardSession::Kubectl(child) = session {
-                match child.try_wait() {
-                    Ok(Some(status)) => dead.push((*id, status.to_string())),
-                    Err(err) => dead.push((*id, err.to_string())),
-                    Ok(None) => {}
+            let PortForwardSession::Kubectl(forward) = session else {
+                continue;
+            };
+            match forward.child.try_wait() {
+                Ok(Some(status)) => {
+                    if forward.restarts < 3 {
+                        match rl_core::spawn_kubectl_port_forward(
+                            &forward.namespace,
+                            forward.kind,
+                            &forward.name,
+                            forward.local_port,
+                            forward.remote_port,
+                        ) {
+                            Ok(child) => {
+                                forward.child = child;
+                                forward.restarts += 1;
+                                notes.push(format!(
+                                    "port-forward #{id} restarted after exit ({status})"
+                                ));
+                            }
+                            Err(err) => dead.push((
+                                *id,
+                                format!("{status}; restart failed: {}", err.user_message()),
+                            )),
+                        }
+                    } else {
+                        dead.push((*id, format!("{status}; restart limit reached")));
+                    }
                 }
+                Err(err) => dead.push((*id, err.to_string())),
+                Ok(None) => {}
             }
         }
         for (id, status) in dead {
@@ -1397,7 +1436,10 @@ impl TuiApp {
                 session.stop();
             }
             self.port_forward_entries.retain(|entry| entry.id != id);
-            self.push_notification(format!("port-forward #{id} exited ({status})"));
+            notes.push(format!("port-forward #{id} exited ({status})"));
+        }
+        for note in notes {
+            self.push_notification(note);
         }
     }
 

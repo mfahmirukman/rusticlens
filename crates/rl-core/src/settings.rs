@@ -91,7 +91,10 @@ pub fn settings_path() -> PathBuf {
 fn dirs_home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| {
+            tracing::warn!("HOME is not set; using the temp directory for settings");
+            std::env::temp_dir()
+        })
 }
 
 pub fn load_settings() -> AppSettings {

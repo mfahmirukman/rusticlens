@@ -23,9 +23,12 @@ pub fn cluster_cache_path() -> PathBuf {
 }
 
 fn dirs_home() -> PathBuf {
-    std::env::var("HOME")
+    std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|| {
+            tracing::warn!("HOME is not set; using the temp directory for the cluster cache");
+            std::env::temp_dir()
+        })
 }
 
 pub fn load_cluster_cache() -> ClusterCache {

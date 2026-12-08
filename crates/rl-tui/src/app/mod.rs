@@ -1076,9 +1076,20 @@ impl TuiApp {
             prev.handle.abort();
         }
         let work_kind = kind;
-        let handle = tokio::spawn(async move {
+        // Clone the scope under a brief read lock, then do the network call with
+        // no manager lock held (a slow Helm/CRD list must not block context switches).
+        let (client, namespace, selected_crd) = {
             let guard = manager.read().await;
-            guard.list_rows(work_kind).await
+            guard.list_scope()
+        };
+        let handle = tokio::spawn(async move {
+            ClusterManager::list_rows_in_scope(
+                &client,
+                &namespace,
+                work_kind,
+                selected_crd.as_ref(),
+            )
+            .await
         });
         self.kind_load = Some(KindLoad {
             kind,
@@ -3284,19 +3295,28 @@ async fn refresh_work(
     context: String,
 ) -> RefreshOutcome {
     let contexts = ClusterManager::list_contexts().await?;
-    let mut guard = manager.write().await;
+    // Snapshot the scope, then do all network I/O without holding the write lock.
+    let (client, namespace, selected_crd) = {
+        let guard = manager.read().await;
+        guard.list_scope()
+    };
     if kind.uses_watch() {
+        // Stop/start the watch under a brief write lock; start_kind only spawns.
+        let mut guard = manager.write().await;
         guard.refresh_watch(kind).await?;
     }
-    let namespaces = guard.list_namespaces().await.unwrap_or_default();
-    let namespace_index = namespaces
-        .iter()
-        .position(|n| n == guard.namespace())
-        .unwrap_or(0);
-    if kind == ResourceKind::Crd {
-        // Caller may set CRD target separately; list_rows handles empty selection.
-    }
-    let rows = guard.list_rows(kind).await.unwrap_or_default();
+    let namespaces = ClusterManager::list_namespaces_for(&client)
+        .await
+        .unwrap_or_default();
+    let namespace_index = namespaces.iter().position(|n| n == &namespace).unwrap_or(0);
+    let rows = if kind.uses_watch() {
+        let guard = manager.read().await;
+        guard.snapshot(kind).rows
+    } else {
+        ClusterManager::list_rows_in_scope(&client, &namespace, kind, selected_crd.as_ref())
+            .await
+            .unwrap_or_default()
+    };
     let _ = context;
     Ok(RefreshResult {
         contexts,

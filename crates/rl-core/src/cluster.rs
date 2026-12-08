@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
+use kube::discovery::Discovery;
 use kube::Client;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::OnceCell;
 
 use crate::config::{config_for_context, current_context_name, list_contexts};
 use crate::containers::{list_pod_containers, ContainerInfo};
@@ -36,6 +38,16 @@ pub struct ClusterManager {
     plugins: PluginRegistry,
     scope_cache: HashMap<ScopeKey, HashMap<ResourceKind, ResourceSnapshot>>,
     crd_cache: HashMap<String, Vec<CrdTarget>>,
+    /// Cached API discovery for server-side apply; reset on context switch.
+    discovery: OnceCell<Discovery>,
+}
+
+fn auth_hint(err: kube::Error) -> Error {
+    Error::Message(format!(
+        "{err}. If this cluster authenticates with an interactive exec plugin \
+         (Teleport/OIDC), run `tsh login` (or equivalent) first — the TUI disables \
+         interactive credential prompts."
+    ))
 }
 
 fn build_plugin_registry() -> PluginRegistry {
@@ -64,7 +76,7 @@ impl ClusterManager {
     /// Connect to a specific kubeconfig context.
     pub async fn connect(context: &str, active_kind: ResourceKind) -> Result<Self> {
         let config = config_for_context(context).await?;
-        let client = Client::try_from(config)?;
+        let client = Client::try_from(config).map_err(auth_hint)?;
         let namespaces = Self::list_namespaces_best_effort(&client).await;
         let namespace = pick_namespace_for_context(context, &namespaces);
 
@@ -82,6 +94,7 @@ impl ClusterManager {
             plugins,
             scope_cache: HashMap::new(),
             crd_cache: HashMap::new(),
+            discovery: OnceCell::new(),
         };
         manager
             .crd_cache
@@ -121,12 +134,13 @@ impl ClusterManager {
         self.save_scope_cache();
 
         let config = config_for_context(context).await?;
-        let client = Client::try_from(config)?;
+        let client = Client::try_from(config).map_err(auth_hint)?;
         let namespaces = Self::list_namespaces_best_effort(&client).await;
         let namespace = pick_namespace_for_context(context, &namespaces);
 
         self.watch.stop_all().await;
         self.client = client;
+        self.discovery = OnceCell::new();
         self.context = context.to_string();
         self.namespace = namespace;
         self.selected_crd = None;
@@ -177,7 +191,12 @@ impl ClusterManager {
     }
 
     pub async fn list_namespaces(&self) -> Result<Vec<String>> {
-        ops::list_namespaces(&self.client).await
+        Self::list_namespaces_for(&self.client).await
+    }
+
+    /// List namespaces without a manager lock (for background refresh tasks).
+    pub async fn list_namespaces_for(client: &Client) -> Result<Vec<String>> {
+        ops::list_namespaces(client).await
     }
 
     pub fn snapshot(&self, kind: ResourceKind) -> ResourceSnapshot {
@@ -189,16 +208,42 @@ impl ClusterManager {
     }
 
     pub async fn list_rows(&self, kind: ResourceKind) -> Result<Vec<crate::ResourceRow>> {
+        if kind.uses_watch() {
+            return Ok(self.watch.snapshot(kind).rows);
+        }
+        Self::list_rows_in_scope(
+            &self.client,
+            &self.namespace,
+            kind,
+            self.selected_crd.as_ref(),
+        )
+        .await
+    }
+
+    /// Clone the state needed to list Helm/CRD rows so callers can drop the
+    /// manager lock before the network call.
+    pub fn list_scope(&self) -> (Client, String, Option<CrdTarget>) {
+        (
+            self.client.clone(),
+            self.namespace.clone(),
+            self.selected_crd.clone(),
+        )
+    }
+
+    /// List non-watch rows (Helm releases, CRD instances) without a manager lock.
+    pub async fn list_rows_in_scope(
+        client: &Client,
+        namespace: &str,
+        kind: ResourceKind,
+        selected_crd: Option<&CrdTarget>,
+    ) -> Result<Vec<crate::ResourceRow>> {
         match kind {
-            ResourceKind::HelmRelease => list_helm_releases(&self.client, &self.namespace).await,
-            ResourceKind::Crd => {
-                if let Some(target) = &self.selected_crd {
-                    list_crd_instances(&self.client, &self.namespace, target).await
-                } else {
-                    Ok(Vec::new())
-                }
-            }
-            _ => Ok(self.watch.snapshot(kind).rows),
+            ResourceKind::HelmRelease => list_helm_releases(client, namespace).await,
+            ResourceKind::Crd => match selected_crd {
+                Some(target) => list_crd_instances(client, namespace, target).await,
+                None => Ok(Vec::new()),
+            },
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -260,7 +305,14 @@ impl ClusterManager {
     }
 
     pub async fn apply_yaml(&self, yaml: &str) -> Result<Vec<String>> {
-        ops::apply_yaml(&self.client, &self.namespace, yaml).await
+        let discovery = self
+            .discovery
+            .get_or_try_init(|| async { Discovery::new(self.client.clone()).run().await })
+            .await
+            .map_err(Error::from)?;
+        // Server-side apply without `force`: surface field-manager conflicts
+        // instead of silently clobbering fields owned by another controller.
+        ops::apply_yaml(&self.client, &self.namespace, yaml, discovery, false).await
     }
 
     pub async fn fetch_dashboard(&self) -> Result<crate::ClusterDashboard> {

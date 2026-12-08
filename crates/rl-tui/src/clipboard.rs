@@ -65,8 +65,8 @@ fn pipe_stdin(bin: &str, args: &[&str], text: &str) -> Result<(), ()> {
         let mut stdin = child.stdin.take().ok_or(())?;
         stdin.write_all(text.as_bytes()).map_err(|_| ())?;
     }
-    // Don't block forever if the clipboard daemon is wedged.
-    let deadline = std::time::Instant::now() + Duration::from_millis(800);
+    // Don't block the UI thread for long if the clipboard daemon is wedged.
+    let deadline = std::time::Instant::now() + Duration::from_millis(300);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {

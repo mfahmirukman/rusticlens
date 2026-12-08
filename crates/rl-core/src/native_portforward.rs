@@ -47,7 +47,9 @@ pub async fn probe_native_port_forward(
             "native port-forward unavailable: port stream missing".into(),
         ));
     }
-    let _ = forwarder.join().await;
+    // The probe validated the API call; drop closes it instead of waiting for
+    // `join()` to drain a stream we intentionally discarded.
+    drop(forwarder);
     Ok(())
 }
 
@@ -113,15 +115,21 @@ where
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     tokio::spawn(async move {
+        let mut conns: Vec<JoinHandle<()>> = Vec::new();
         loop {
             tokio::select! {
                 _ = &mut cancel_rx => break,
                 accepted = listener.accept() => {
                     let Ok((conn, _)) = accepted else { continue };
-                    let fut = handler(conn);
-                    tokio::spawn(fut);
+                    conns.push(tokio::spawn(handler(conn)));
                 }
             }
+            // Reap finished connection tasks so the list cannot grow forever.
+            conns.retain(|handle| !handle.is_finished());
+        }
+        // Stop in-flight connections so stopping a forward really stops it.
+        for handle in conns {
+            handle.abort();
         }
     })
 }

@@ -864,8 +864,9 @@ pub async fn apply_yaml(
     client: &Client,
     default_namespace: &str,
     yaml: &str,
+    discovery: &Discovery,
+    force: bool,
 ) -> Result<Vec<String>> {
-    let discovery = Discovery::new(client.clone()).run().await?;
     let mut applied = Vec::new();
 
     for doc in serde_yaml::Deserializer::from_str(yaml) {
@@ -909,11 +910,20 @@ pub async fn apply_yaml(
             Api::<DynamicObject>::namespaced_with(client.clone(), &namespace, &ar)
         };
 
-        let pp = PatchParams::apply("rusticlens").force();
-        api.patch(&name, &pp, &Patch::Apply(json))
-            .await
-            .map_err(crate::error::Error::from)?;
-        applied.push(format!("{kind_str}/{name}"));
+        let pp = if force {
+            PatchParams::apply("rusticlens").force()
+        } else {
+            PatchParams::apply("rusticlens")
+        };
+        match api.patch(&name, &pp, &Patch::Apply(json)).await {
+            Ok(_) => applied.push(format!("{kind_str}/{name}")),
+            Err(err) => {
+                return Err(crate::error::Error::Message(format!(
+                    "applied [{}]; failed {kind_str}/{name}: {err}",
+                    applied.join(", ")
+                )));
+            }
+        }
     }
 
     Ok(applied)

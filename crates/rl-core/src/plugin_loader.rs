@@ -30,7 +30,7 @@ impl RusticlensPlugin for ManifestPlugin {
         };
         // Never inherit stdout/stderr — writing to the tty corrupts ratatui / egui
         // when the user has a TUI attached to the same terminal.
-        Command::new("sh")
+        let mut child = Command::new("sh")
             .arg("-c")
             .arg(cmd)
             .env("RUSTICLENS_CONTEXT", context)
@@ -39,6 +39,24 @@ impl RusticlensPlugin for ManifestPlugin {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|err| err.to_string())?;
+        // Reap the child (dropping a std::process::Child leaves a zombie) and
+        // bound a hung hook to 60s.
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            }
+        });
         Ok(())
     }
 }

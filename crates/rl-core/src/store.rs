@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use futures::stream::BoxStream;
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
 use k8s_openapi::api::batch::v1::{CronJob, Job};
@@ -127,7 +128,10 @@ impl WatchController {
     }
 
     pub fn restore_snapshots(&mut self, snapshots: HashMap<ResourceKind, ResourceSnapshot>) {
-        let mut guard = self.state.write().expect("store lock");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (kind, snap) in snapshots {
             apply_rows(&mut guard, kind, snap.rows);
         }
@@ -135,12 +139,24 @@ impl WatchController {
     }
 
     pub fn snapshot(&self, kind: ResourceKind) -> ResourceSnapshot {
-        let guard = self.state.read().expect("store lock");
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let rows = rows_for_kind(&guard, kind);
         ResourceSnapshot {
             rows,
             revision: guard.revision,
         }
+    }
+
+    /// Cheap revision check so callers can skip cloning rows when nothing changed.
+    pub fn revision(&self) -> u64 {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.revision
     }
 }
 
@@ -205,203 +221,102 @@ fn spawn_kind_watch(
     state: Arc<RwLock<StoreState>>,
     cancel_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    match kind {
-        ResourceKind::Pod => spawn_watch(
-            watch_pods(client, namespace),
-            state,
-            |guard, rows| {
-                guard.pods = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Deployment => spawn_watch(
-            watch_deployments(client, namespace),
-            state,
-            |guard, rows| {
-                guard.deployments = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::StatefulSet => spawn_watch(
-            watch_statefulsets(client, namespace),
-            state,
-            |guard, rows| {
-                guard.statefulsets = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Job => spawn_watch(
-            watch_jobs(client, namespace),
-            state,
-            |guard, rows| {
-                guard.jobs = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::CronJob => spawn_watch(
-            watch_cronjobs(client, namespace),
-            state,
-            |guard, rows| {
-                guard.cronjobs = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Service => spawn_watch(
-            watch_services(client, namespace),
-            state,
-            |guard, rows| {
-                guard.services = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Ingress => spawn_watch(
-            watch_ingresses(client, namespace),
-            state,
-            |guard, rows| {
-                guard.ingresses = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::ConfigMap => spawn_watch(
-            watch_configmaps(client, namespace),
-            state,
-            |guard, rows| {
-                guard.configmaps = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Secret => spawn_watch(
-            watch_secrets(client, namespace),
-            state,
-            |guard, rows| {
-                guard.secrets = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Namespace => spawn_watch(
-            watch_namespaces(client),
-            state,
-            |guard, rows| {
-                guard.namespaces = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Node => spawn_watch(
-            watch_nodes(client),
-            state,
-            |guard, rows| {
-                guard.nodes = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::NetworkPolicy => spawn_watch(
-            kinds_ext::watch_networkpolicies(client, namespace),
-            state,
-            |guard, rows| {
-                guard.networkpolicies = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::PersistentVolumeClaim => spawn_watch(
-            kinds_ext::watch_pvcs(client, namespace),
-            state,
-            |guard, rows| {
-                guard.pvcs = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::StorageClass => spawn_watch(
-            kinds_ext::watch_storageclasses(client),
-            state,
-            |guard, rows| {
-                guard.storageclasses = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::Role => spawn_watch(
-            kinds_ext::watch_roles(client, namespace),
-            state,
-            |guard, rows| {
-                guard.roles = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::RoleBinding => spawn_watch(
-            kinds_ext::watch_rolebindings(client, namespace),
-            state,
-            |guard, rows| {
-                guard.rolebindings = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::ClusterRole => spawn_watch(
-            kinds_ext::watch_clusterroles(client),
-            state,
-            |guard, rows| {
-                guard.clusterroles = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::ClusterRoleBinding => spawn_watch(
-            kinds_ext::watch_clusterrolebindings(client),
-            state,
-            |guard, rows| {
-                guard.clusterrolebindings = rows;
-                guard.revision += 1;
-            },
-            cancel_rx,
-        ),
-        ResourceKind::HelmRelease | ResourceKind::Crd => tokio::spawn(async {}),
-    }
-}
-
-fn spawn_watch<S, F>(
-    stream: S,
-    state: Arc<RwLock<StoreState>>,
-    apply: F,
-    mut cancel_rx: watch::Receiver<bool>,
-) -> JoinHandle<()>
-where
-    S: futures::Stream<Item = Vec<ResourceRow>> + Send + 'static,
-    F: Fn(&mut StoreState, Vec<ResourceRow>) + Send + Sync + 'static,
-{
     tokio::spawn(async move {
-        let mut stream = Box::pin(stream);
+        let mut cancel_rx = cancel_rx;
+        let mut backoff = std::time::Duration::from_secs(1);
         loop {
+            let Some(stream) = stream_for_kind(&client, &namespace, kind) else {
+                return;
+            };
+            let progressed = run_kind_stream(stream, &state, kind, &mut cancel_rx).await;
+            if *cancel_rx.borrow() {
+                return;
+            }
+            if progressed {
+                backoff = std::time::Duration::from_secs(1);
+            }
+            tracing::warn!(
+                kind = ?kind,
+                "kubernetes watch stream ended; restarting in {:?}",
+                backoff
+            );
             tokio::select! {
+                _ = tokio::time::sleep(backoff) => {}
                 changed = cancel_rx.changed() => {
                     if changed.is_err() || *cancel_rx.borrow() {
-                        break;
-                    }
-                }
-                rows = stream.next() => {
-                    match rows {
-                        Some(rows) => {
-                            let mut guard = state.write().expect("store lock");
-                            apply(&mut guard, rows);
-                        }
-                        None => break,
+                        return;
                     }
                 }
             }
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
         }
+    })
+}
+
+/// Drive one watch stream until it ends or the watch is cancelled.
+/// Returns `true` if at least one update was applied.
+async fn run_kind_stream(
+    stream: BoxStream<'static, Vec<ResourceRow>>,
+    state: &Arc<RwLock<StoreState>>,
+    kind: ResourceKind,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    let mut stream = stream;
+    let mut progressed = false;
+    loop {
+        tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() {
+                    return progressed;
+                }
+            }
+            rows = stream.next() => {
+                match rows {
+                    Some(rows) => {
+                        let mut guard = state
+                            .write()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        apply_rows(&mut guard, kind, rows);
+                        guard.revision += 1;
+                        progressed = true;
+                    }
+                    None => return progressed,
+                }
+            }
+        }
+    }
+}
+
+fn stream_for_kind(
+    client: &Client,
+    namespace: &str,
+    kind: ResourceKind,
+) -> Option<BoxStream<'static, Vec<ResourceRow>>> {
+    let ns = namespace.to_string();
+    Some(match kind {
+        ResourceKind::Pod => Box::pin(watch_pods(client.clone(), ns)),
+        ResourceKind::Deployment => Box::pin(watch_deployments(client.clone(), ns)),
+        ResourceKind::StatefulSet => Box::pin(watch_statefulsets(client.clone(), ns)),
+        ResourceKind::Job => Box::pin(watch_jobs(client.clone(), ns)),
+        ResourceKind::CronJob => Box::pin(watch_cronjobs(client.clone(), ns)),
+        ResourceKind::Service => Box::pin(watch_services(client.clone(), ns)),
+        ResourceKind::Ingress => Box::pin(watch_ingresses(client.clone(), ns)),
+        ResourceKind::ConfigMap => Box::pin(watch_configmaps(client.clone(), ns)),
+        ResourceKind::Secret => Box::pin(watch_secrets(client.clone(), ns)),
+        ResourceKind::Namespace => Box::pin(watch_namespaces(client.clone())),
+        ResourceKind::Node => Box::pin(watch_nodes(client.clone())),
+        ResourceKind::NetworkPolicy => {
+            Box::pin(kinds_ext::watch_networkpolicies(client.clone(), ns))
+        }
+        ResourceKind::PersistentVolumeClaim => Box::pin(kinds_ext::watch_pvcs(client.clone(), ns)),
+        ResourceKind::StorageClass => Box::pin(kinds_ext::watch_storageclasses(client.clone())),
+        ResourceKind::Role => Box::pin(kinds_ext::watch_roles(client.clone(), ns)),
+        ResourceKind::RoleBinding => Box::pin(kinds_ext::watch_rolebindings(client.clone(), ns)),
+        ResourceKind::ClusterRole => Box::pin(kinds_ext::watch_clusterroles(client.clone())),
+        ResourceKind::ClusterRoleBinding => {
+            Box::pin(kinds_ext::watch_clusterrolebindings(client.clone()))
+        }
+        ResourceKind::HelmRelease | ResourceKind::Crd => return None,
     })
 }
 
@@ -433,7 +348,10 @@ fn watch_pods(client: Client, namespace: String) -> impl futures::Stream<Item = 
             }
             Ok(Event::Delete(pod)) => WatchDelta::Remove(pod.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -456,7 +374,10 @@ fn watch_deployments(
             }
             Ok(Event::Delete(dep)) => WatchDelta::Remove(dep.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -479,7 +400,10 @@ fn watch_statefulsets(
             }
             Ok(Event::Delete(sts)) => WatchDelta::Remove(sts.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -499,7 +423,10 @@ fn watch_jobs(client: Client, namespace: String) -> impl futures::Stream<Item = 
             }
             Ok(Event::Delete(job)) => WatchDelta::Remove(job.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -522,7 +449,10 @@ fn watch_cronjobs(
             }
             Ok(Event::Delete(cj)) => WatchDelta::Remove(cj.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -545,7 +475,10 @@ fn watch_services(
             }
             Ok(Event::Delete(svc)) => WatchDelta::Remove(svc.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -568,7 +501,10 @@ fn watch_ingresses(
             }
             Ok(Event::Delete(ing)) => WatchDelta::Remove(ing.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -591,7 +527,10 @@ fn watch_configmaps(
             }
             Ok(Event::Delete(cm)) => WatchDelta::Remove(cm.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -616,7 +555,10 @@ fn watch_secrets(
                 WatchDelta::Remove(secret.metadata.name.unwrap_or_default())
             }
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -635,7 +577,10 @@ fn watch_namespaces(client: Client) -> impl futures::Stream<Item = Vec<ResourceR
             }
             Ok(Event::Delete(ns)) => WatchDelta::Remove(ns.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
@@ -654,7 +599,10 @@ fn watch_nodes(client: Client) -> impl futures::Stream<Item = Vec<ResourceRow>> 
             }
             Ok(Event::Delete(node)) => WatchDelta::Remove(node.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
-            Err(_) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
         })
         .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);

@@ -31,7 +31,17 @@ fn dirs_home() -> PathBuf {
 pub fn load_cluster_cache() -> ClusterCache {
     let path = cluster_cache_path();
     match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(cache) => cache,
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "cluster-cache.json is invalid; using defaults"
+                );
+                ClusterCache::default()
+            }
+        },
         Err(_) => ClusterCache::default(),
     }
 }
@@ -42,5 +52,5 @@ pub fn save_cluster_cache(cache: &ClusterCache) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let text = serde_json::to_string_pretty(cache).map_err(std::io::Error::other)?;
-    fs::write(path, text)
+    crate::settings::write_atomic(&path, text.as_bytes())
 }

@@ -184,6 +184,10 @@ impl ClusterManager {
         self.watch.snapshot(kind)
     }
 
+    pub fn revision(&self) -> u64 {
+        self.watch.revision()
+    }
+
     pub async fn list_rows(&self, kind: ResourceKind) -> Result<Vec<crate::ResourceRow>> {
         match kind {
             ResourceKind::HelmRelease => list_helm_releases(&self.client, &self.namespace).await,

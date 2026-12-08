@@ -1,5 +1,6 @@
 use futures::{AsyncBufReadExt, StreamExt};
-use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet};
+use k8s_openapi::api::autoscaling::v1::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
     ConfigMap, Namespace, Node, PersistentVolumeClaim, Pod, Secret, Service,
@@ -54,6 +55,18 @@ pub async fn get_resource_yaml(
         }
         ResourceKind::StatefulSet => {
             let api: Api<StatefulSet> = Api::namespaced(client.clone(), namespace);
+            serde_yaml::to_string(&api.get(name).await?)?
+        }
+        ResourceKind::DaemonSet => {
+            let api: Api<DaemonSet> = Api::namespaced(client.clone(), namespace);
+            serde_yaml::to_string(&api.get(name).await?)?
+        }
+        ResourceKind::ReplicaSet => {
+            let api: Api<ReplicaSet> = Api::namespaced(client.clone(), namespace);
+            serde_yaml::to_string(&api.get(name).await?)?
+        }
+        ResourceKind::HorizontalPodAutoscaler => {
+            let api: Api<HorizontalPodAutoscaler> = Api::namespaced(client.clone(), namespace);
             serde_yaml::to_string(&api.get(name).await?)?
         }
         ResourceKind::Job => {
@@ -178,6 +191,21 @@ pub async fn delete_resource(
         }
         ResourceKind::StatefulSet => {
             Api::<StatefulSet>::namespaced(client.clone(), namespace)
+                .delete(name, &params)
+                .await?;
+        }
+        ResourceKind::DaemonSet => {
+            Api::<DaemonSet>::namespaced(client.clone(), namespace)
+                .delete(name, &params)
+                .await?;
+        }
+        ResourceKind::ReplicaSet => {
+            Api::<ReplicaSet>::namespaced(client.clone(), namespace)
+                .delete(name, &params)
+                .await?;
+        }
+        ResourceKind::HorizontalPodAutoscaler => {
+            Api::<HorizontalPodAutoscaler>::namespaced(client.clone(), namespace)
                 .delete(name, &params)
                 .await?;
         }
@@ -837,6 +865,11 @@ pub async fn restart_statefulset(client: &Client, namespace: &str, name: &str) -
     rollout_restart_patch(&api, name).await
 }
 
+pub async fn restart_daemonset(client: &Client, namespace: &str, name: &str) -> Result<()> {
+    let api: Api<DaemonSet> = Api::namespaced(client.clone(), namespace);
+    rollout_restart_patch(&api, name).await
+}
+
 async fn rollout_restart_patch<K>(api: &Api<K>, name: &str) -> Result<()>
 where
     K: kube::Resource<DynamicType = ()>
@@ -879,6 +912,16 @@ pub async fn scale_statefulset(
     replicas: i32,
 ) -> Result<()> {
     let api: Api<StatefulSet> = Api::namespaced(client.clone(), namespace);
+    scale_replicas_patch(&api, name, replicas).await
+}
+
+pub async fn scale_replicaset(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+    replicas: i32,
+) -> Result<()> {
+    let api: Api<ReplicaSet> = Api::namespaced(client.clone(), namespace);
     scale_replicas_patch(&api, name, replicas).await
 }
 

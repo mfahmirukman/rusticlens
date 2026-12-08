@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use futures::stream::BoxStream;
 use futures::StreamExt;
-use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet};
+use k8s_openapi::api::autoscaling::v1::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
 use k8s_openapi::api::networking::v1::Ingress;
@@ -30,8 +31,11 @@ struct StoreState {
     pods: Vec<ResourceRow>,
     deployments: Vec<ResourceRow>,
     statefulsets: Vec<ResourceRow>,
+    daemonsets: Vec<ResourceRow>,
+    replicasets: Vec<ResourceRow>,
     jobs: Vec<ResourceRow>,
     cronjobs: Vec<ResourceRow>,
+    hpas: Vec<ResourceRow>,
     services: Vec<ResourceRow>,
     ingresses: Vec<ResourceRow>,
     configmaps: Vec<ResourceRow>,
@@ -185,8 +189,11 @@ fn rows_for_kind(guard: &StoreState, kind: ResourceKind) -> Vec<ResourceRow> {
         ResourceKind::Pod => guard.pods.clone(),
         ResourceKind::Deployment => guard.deployments.clone(),
         ResourceKind::StatefulSet => guard.statefulsets.clone(),
+        ResourceKind::DaemonSet => guard.daemonsets.clone(),
+        ResourceKind::ReplicaSet => guard.replicasets.clone(),
         ResourceKind::Job => guard.jobs.clone(),
         ResourceKind::CronJob => guard.cronjobs.clone(),
+        ResourceKind::HorizontalPodAutoscaler => guard.hpas.clone(),
         ResourceKind::Service => guard.services.clone(),
         ResourceKind::Ingress => guard.ingresses.clone(),
         ResourceKind::ConfigMap => guard.configmaps.clone(),
@@ -209,8 +216,11 @@ fn apply_rows(guard: &mut StoreState, kind: ResourceKind, rows: Vec<ResourceRow>
         ResourceKind::Pod => guard.pods = rows,
         ResourceKind::Deployment => guard.deployments = rows,
         ResourceKind::StatefulSet => guard.statefulsets = rows,
+        ResourceKind::DaemonSet => guard.daemonsets = rows,
+        ResourceKind::ReplicaSet => guard.replicasets = rows,
         ResourceKind::Job => guard.jobs = rows,
         ResourceKind::CronJob => guard.cronjobs = rows,
+        ResourceKind::HorizontalPodAutoscaler => guard.hpas = rows,
         ResourceKind::Service => guard.services = rows,
         ResourceKind::Ingress => guard.ingresses = rows,
         ResourceKind::ConfigMap => guard.configmaps = rows,
@@ -318,8 +328,13 @@ fn stream_for_kind(
         ResourceKind::Pod => Box::pin(watch_pods(client.clone(), ns)),
         ResourceKind::Deployment => Box::pin(watch_deployments(client.clone(), ns)),
         ResourceKind::StatefulSet => Box::pin(watch_statefulsets(client.clone(), ns)),
+        ResourceKind::DaemonSet => Box::pin(kinds_ext::watch_daemonsets(client.clone(), ns)),
+        ResourceKind::ReplicaSet => Box::pin(kinds_ext::watch_replicasets(client.clone(), ns)),
         ResourceKind::Job => Box::pin(watch_jobs(client.clone(), ns)),
         ResourceKind::CronJob => Box::pin(watch_cronjobs(client.clone(), ns)),
+        ResourceKind::HorizontalPodAutoscaler => {
+            Box::pin(kinds_ext::watch_hpas(client.clone(), ns))
+        }
         ResourceKind::Service => Box::pin(watch_services(client.clone(), ns)),
         ResourceKind::Ingress => Box::pin(watch_ingresses(client.clone(), ns)),
         ResourceKind::ConfigMap => Box::pin(watch_configmaps(client.clone(), ns)),
@@ -1008,6 +1023,26 @@ pub async fn list_initial_rows(
                 .map(|s| statefulset_to_row(s, namespace))
                 .collect())
         }
+        ResourceKind::DaemonSet => {
+            let api: Api<DaemonSet> = Api::namespaced(client.clone(), namespace);
+            Ok(api
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|d| kinds_ext::daemonset_to_row(d, namespace))
+                .collect())
+        }
+        ResourceKind::ReplicaSet => {
+            let api: Api<ReplicaSet> = Api::namespaced(client.clone(), namespace);
+            Ok(api
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|r| kinds_ext::replicaset_to_row(r, namespace))
+                .collect())
+        }
         ResourceKind::Job => {
             let api: Api<Job> = Api::namespaced(client.clone(), namespace);
             Ok(api
@@ -1026,6 +1061,16 @@ pub async fn list_initial_rows(
                 .items
                 .iter()
                 .map(|c| cronjob_to_row(c, namespace))
+                .collect())
+        }
+        ResourceKind::HorizontalPodAutoscaler => {
+            let api: Api<HorizontalPodAutoscaler> = Api::namespaced(client.clone(), namespace);
+            Ok(api
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|h| kinds_ext::hpa_to_row(h, namespace))
                 .collect())
         }
         ResourceKind::Service => {

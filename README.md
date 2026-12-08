@@ -13,7 +13,7 @@ Built with **egui** for the desktop UI, **ratatui** for the terminal UI, and **k
 | Context / namespace switching | Yes | Yes |
 | Multi-cluster tabs | Yes | Yes |
 | Multi-kubeconfig merge | Yes | Yes (settings `,` + shared disk config) |
-| Resource browsers (20 kinds + CRD + Helm) | Yes | Yes |
+| Resource browsers (23 kinds + CRD + Helm) | Yes | Yes |
 | Live watches + virtual scroll | Yes | Yes |
 | Describe / Events / Metrics | Yes | Yes |
 | Pod logs | Yes (polling) | Yes (polling; new-terminal pop-out) |
@@ -41,8 +41,8 @@ See [Roadmap](docs/ROADMAP.md) for version history (v0.1–v0.5) and future work
 - **Cluster settings** — merge extra kubeconfig files and toggle native port-forward (Ctrl+K → Cluster settings)
 - Shared cluster cache with TUI (`~/.cache/rusticlens/cluster-cache.json`); soft-refuse stacked context/namespace/refresh with `Busy — …`
 
-### Resources (20 built-in kinds)
-- **Workloads:** Pods, Deployments, StatefulSets, Jobs, Cron Jobs
+### Resources (23 built-in kinds)
+- **Workloads:** Pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, Cron Jobs, Horizontal Pod Autoscalers
 - **Network:** Services, Ingresses, Network Policies
 - **Storage:** PVCs, Storage Classes
 - **Access:** Roles, Role Bindings, Cluster Roles, Cluster Role Bindings

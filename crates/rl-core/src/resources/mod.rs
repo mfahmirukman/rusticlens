@@ -94,8 +94,11 @@ pub enum ResourceKind {
     Pod,
     Deployment,
     StatefulSet,
+    DaemonSet,
+    ReplicaSet,
     Job,
     CronJob,
+    HorizontalPodAutoscaler,
     Service,
     Ingress,
     ConfigMap,
@@ -114,12 +117,15 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
-    pub const ALL: [ResourceKind; 20] = [
+    pub const ALL: [ResourceKind; 23] = [
         ResourceKind::Pod,
         ResourceKind::Deployment,
         ResourceKind::StatefulSet,
+        ResourceKind::DaemonSet,
+        ResourceKind::ReplicaSet,
         ResourceKind::Job,
         ResourceKind::CronJob,
+        ResourceKind::HorizontalPodAutoscaler,
         ResourceKind::Service,
         ResourceKind::Ingress,
         ResourceKind::NetworkPolicy,
@@ -142,8 +148,11 @@ impl ResourceKind {
             ResourceKind::Pod
             | ResourceKind::Deployment
             | ResourceKind::StatefulSet
+            | ResourceKind::DaemonSet
+            | ResourceKind::ReplicaSet
             | ResourceKind::Job
-            | ResourceKind::CronJob => ResourceCategory::Workloads,
+            | ResourceKind::CronJob
+            | ResourceKind::HorizontalPodAutoscaler => ResourceCategory::Workloads,
             ResourceKind::Service | ResourceKind::Ingress | ResourceKind::NetworkPolicy => {
                 ResourceCategory::Network
             }
@@ -167,8 +176,11 @@ impl ResourceKind {
             ResourceKind::Pod => "Pods",
             ResourceKind::Deployment => "Deployments",
             ResourceKind::StatefulSet => "StatefulSets",
+            ResourceKind::DaemonSet => "DaemonSets",
+            ResourceKind::ReplicaSet => "ReplicaSets",
             ResourceKind::Job => "Jobs",
             ResourceKind::CronJob => "Cron Jobs",
+            ResourceKind::HorizontalPodAutoscaler => "Horizontal Pod Autoscalers",
             ResourceKind::Service => "Services",
             ResourceKind::Ingress => "Ingresses",
             ResourceKind::NetworkPolicy => "Network Policies",
@@ -192,8 +204,11 @@ impl ResourceKind {
             ResourceKind::Pod => "Pod",
             ResourceKind::Deployment => "Deployment",
             ResourceKind::StatefulSet => "StatefulSet",
+            ResourceKind::DaemonSet => "DaemonSet",
+            ResourceKind::ReplicaSet => "ReplicaSet",
             ResourceKind::Job => "Job",
             ResourceKind::CronJob => "CronJob",
+            ResourceKind::HorizontalPodAutoscaler => "HorizontalPodAutoscaler",
             ResourceKind::Service => "Service",
             ResourceKind::Ingress => "Ingress",
             ResourceKind::NetworkPolicy => "NetworkPolicy",

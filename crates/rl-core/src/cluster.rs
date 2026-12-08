@@ -325,12 +325,20 @@ impl ClusterManager {
         ops::restart_statefulset(&self.client, &self.namespace, name).await
     }
 
+    pub async fn restart_daemonset(&self, name: &str) -> Result<()> {
+        ops::restart_daemonset(&self.client, &self.namespace, name).await
+    }
+
     pub async fn scale_deployment(&self, name: &str, replicas: i32) -> Result<()> {
         ops::scale_deployment(&self.client, &self.namespace, name, replicas).await
     }
 
     pub async fn scale_statefulset(&self, name: &str, replicas: i32) -> Result<()> {
         ops::scale_statefulset(&self.client, &self.namespace, name, replicas).await
+    }
+
+    pub async fn scale_replicaset(&self, name: &str, replicas: i32) -> Result<()> {
+        ops::scale_replicaset(&self.client, &self.namespace, name, replicas).await
     }
 
     pub async fn apply_yaml(&self, yaml: &str) -> Result<Vec<String>> {

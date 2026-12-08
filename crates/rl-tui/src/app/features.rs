@@ -151,10 +151,10 @@ impl TuiApp {
     pub fn prompt_scale(&mut self) {
         if !matches!(
             self.active_kind,
-            ResourceKind::Deployment | ResourceKind::StatefulSet
+            ResourceKind::Deployment | ResourceKind::StatefulSet | ResourceKind::ReplicaSet
         ) {
             self.error_message =
-                Some("Scale is only available for Deployments/StatefulSets.".into());
+                Some("Scale is available for Deployments/StatefulSets/ReplicaSets.".into());
             return;
         }
         let Some(row) = self.selected_row() else {
@@ -187,9 +187,10 @@ impl TuiApp {
         let result = match self.active_kind {
             ResourceKind::Deployment => guard.restart_deployment(&name).await,
             ResourceKind::StatefulSet => guard.restart_statefulset(&name).await,
+            ResourceKind::DaemonSet => guard.restart_daemonset(&name).await,
             _ => {
                 self.error_message =
-                    Some("Restart is only available for Deployments/StatefulSets.".into());
+                    Some("Restart is available for Deployments/StatefulSets/DaemonSets.".into());
                 return;
             }
         };
@@ -557,6 +558,7 @@ impl TuiApp {
         let result = match self.active_kind {
             ResourceKind::Deployment => guard.scale_deployment(&name, replicas).await,
             ResourceKind::StatefulSet => guard.scale_statefulset(&name, replicas).await,
+            ResourceKind::ReplicaSet => guard.scale_replicaset(&name, replicas).await,
             _ => return,
         };
         match result {

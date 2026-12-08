@@ -223,6 +223,7 @@ impl TuiApp {
         if self.status_message.contains("Polling service pod logs") {
             self.status_message.clear();
         }
+        super::release_free_memory();
     }
 
     /// External `kubectl logs -f` exits immediately for terminated pods

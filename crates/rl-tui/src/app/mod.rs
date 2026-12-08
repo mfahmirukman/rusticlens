@@ -11,6 +11,15 @@ use prelude::*;
 
 pub type SharedManager = Arc<RwLock<ClusterManager>>;
 
+/// Ask the allocator to return freed heap pages to the OS. On glibc, clearing a
+/// large `Vec<ResourceRow>` does not shrink RSS until arenas are trimmed.
+pub(crate) fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// One candidate editor offered in the first-run picker.
 #[derive(Debug, Clone)]
 pub struct EditorCandidate {

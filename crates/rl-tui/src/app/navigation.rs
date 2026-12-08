@@ -135,6 +135,7 @@ impl TuiApp {
             }
         }
         self.pull_rows_now().await;
+        super::release_free_memory();
     }
 
     pub(super) async fn sync_context_list(&mut self) {
@@ -652,6 +653,7 @@ impl TuiApp {
                 self.fire_plugins(context);
                 self.persist_ui_settings();
                 self.pull_rows_now().await;
+                super::release_free_memory();
                 self.status_message = format!("{context} ready");
             }
             Err(err) => {
@@ -702,6 +704,7 @@ impl TuiApp {
                 self.selected = 0;
                 self.clear_detail();
                 self.error_message = None;
+                super::release_free_memory();
                 self.status_message = format!("Switched to {namespace}");
             }
             Err(err) => {

@@ -1,20 +1,26 @@
 class Rusticlens < Formula
-  desc "Native Rust Kubernetes IDE"
+  desc "Native Rust Kubernetes IDE (GUI + TUI, no Electron)"
   homepage "https://github.com/mfahmirukman/rusticlens"
-  url "https://github.com/mfahmirukman/rusticlens/archive/refs/tags/v0.5.10.tar.gz"
-  sha256 "" # fill when tagging release
+  version "0.6.7"
   license "MIT"
-  head "https://github.com/mfahmirukman/rusticlens.git", branch: "develop"
 
-  depends_on "rust" => :build
-  depends_on "kubectl"
+  on_macos do
+    url "https://github.com/mfahmirukman/rusticlens/releases/download/v#{version}/rusticlens-#{version}-macos-universal.tar.gz"
+    # Update on each release: sha256 of the macos-universal tarball.
+    sha256 "REPLACE_WITH_RELEASE_SHA256"
+  end
+
+  on_linux do
+    url "https://github.com/mfahmirukman/rusticlens/releases/download/v#{version}/rusticlens-#{version}-linux-x86_64.tar.gz"
+    # Update on each release: sha256 of the linux-x86_64 tarball.
+    sha256 "REPLACE_WITH_RELEASE_SHA256"
+  end
 
   def install
-    system "cargo", "install", *std_cargo_args(path: "crates/rl-app", root: libexec)
-    bin.write_exec_script libexec/"bin/rusticlens", "rusticlens"
+    bin.install "rusticlens", "rusticlens-tui"
   end
 
   test do
-    assert_match "rusticlens", shell_output("#{bin}/rusticlens --help", 2)
+    assert_match version.to_s, shell_output("#{bin}/rusticlens-tui --version")
   end
 end

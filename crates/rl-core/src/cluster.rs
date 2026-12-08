@@ -21,12 +21,6 @@ use crate::settings::{
 };
 use crate::store::{ResourceSnapshot, WatchController};
 
-#[derive(Clone, Hash, PartialEq, Eq)]
-struct ScopeKey {
-    context: String,
-    namespace: String,
-}
-
 /// Manages cluster connection, namespace selection, and resource watches.
 pub struct ClusterManager {
     context: String,
@@ -36,7 +30,6 @@ pub struct ClusterManager {
     crd_targets: Vec<CrdTarget>,
     selected_crd: Option<CrdTarget>,
     plugins: PluginRegistry,
-    scope_cache: HashMap<ScopeKey, HashMap<ResourceKind, ResourceSnapshot>>,
     crd_cache: HashMap<String, Vec<CrdTarget>>,
     /// Cached API discovery for server-side apply; reset on context switch.
     discovery: OnceCell<Discovery>,
@@ -92,7 +85,6 @@ impl ClusterManager {
             crd_targets,
             selected_crd: None,
             plugins,
-            scope_cache: HashMap::new(),
             crd_cache: HashMap::new(),
             discovery: OnceCell::new(),
         };
@@ -101,7 +93,6 @@ impl ClusterManager {
             .insert(context.to_string(), manager.crd_targets.clone());
         remember_namespace_for_context(context, &manager.namespace);
         manager.plugins.notify_connected(context);
-        manager.restore_scope_cache();
         manager.set_active_kind(active_kind).await?;
         Ok(manager)
     }
@@ -131,13 +122,12 @@ impl ClusterManager {
     }
 
     pub async fn switch_context(&mut self, context: &str, active_kind: ResourceKind) -> Result<()> {
-        self.save_scope_cache();
-
         let config = config_for_context(context).await?;
         let client = Client::try_from(config).map_err(auth_hint)?;
         let namespaces = Self::list_namespaces_best_effort(&client).await;
         let namespace = pick_namespace_for_context(context, &namespaces);
 
+        self.plugins.notify_disconnected(&self.context);
         self.watch.stop_all().await;
         self.client = client;
         self.discovery = OnceCell::new();
@@ -155,7 +145,6 @@ impl ClusterManager {
 
         self.plugins.notify_connected(context);
         remember_namespace_for_context(context, &self.namespace);
-        self.restore_scope_cache();
         self.set_active_kind(active_kind).await
     }
 
@@ -167,11 +156,9 @@ impl ClusterManager {
         if namespace == self.namespace {
             return Ok(());
         }
-        self.save_scope_cache();
         self.watch.stop_all().await;
         self.namespace = namespace.clone();
         remember_namespace_for_context(&self.context, &self.namespace);
-        self.restore_scope_cache();
         self.set_active_kind(active_kind).await
     }
 
@@ -203,8 +190,17 @@ impl ClusterManager {
         self.watch.snapshot(kind)
     }
 
-    pub fn revision(&self) -> u64 {
-        self.watch.revision()
+    pub fn revision(&self, kind: ResourceKind) -> u64 {
+        self.watch.revision(kind)
+    }
+
+    pub fn drain_watch_events(&self) -> Vec<String> {
+        self.watch.drain_events()
+    }
+
+    /// Notify plugins that the current context is being left (used on quit).
+    pub fn notify_disconnected(&self) {
+        self.plugins.notify_disconnected(&self.context);
     }
 
     pub async fn list_rows(&self, kind: ResourceKind) -> Result<Vec<crate::ResourceRow>> {
@@ -257,6 +253,7 @@ impl ClusterManager {
         Ok(())
     }
 
+    /// Revealed YAML — used by the edit flow so saving preserves secret data.
     pub async fn resource_yaml(&self, kind: ResourceKind, name: &str) -> Result<String> {
         ops::get_resource_yaml(
             &self.client,
@@ -264,6 +261,24 @@ impl ClusterManager {
             kind,
             name,
             self.selected_crd.as_ref(),
+            true,
+        )
+        .await
+    }
+
+    /// Masked YAML — used by describe so Secrets are not displayed in the clear.
+    pub async fn resource_yaml_masked(&self, kind: ResourceKind, name: &str) -> Result<String> {
+        let reveal = matches!(
+            std::env::var("RUSTICLENS_REVEAL_SECRETS").as_deref(),
+            Ok("1" | "true" | "TRUE" | "yes" | "YES")
+        );
+        ops::get_resource_yaml(
+            &self.client,
+            &self.namespace,
+            kind,
+            name,
+            self.selected_crd.as_ref(),
+            reveal,
         )
         .await
     }
@@ -296,12 +311,20 @@ impl ClusterManager {
         ops::restart_statefulset(&self.client, &self.namespace, name).await
     }
 
+    pub async fn restart_daemonset(&self, name: &str) -> Result<()> {
+        ops::restart_daemonset(&self.client, &self.namespace, name).await
+    }
+
     pub async fn scale_deployment(&self, name: &str, replicas: i32) -> Result<()> {
         ops::scale_deployment(&self.client, &self.namespace, name, replicas).await
     }
 
     pub async fn scale_statefulset(&self, name: &str, replicas: i32) -> Result<()> {
         ops::scale_statefulset(&self.client, &self.namespace, name, replicas).await
+    }
+
+    pub async fn scale_replicaset(&self, name: &str, replicas: i32) -> Result<()> {
+        ops::scale_replicaset(&self.client, &self.namespace, name, replicas).await
     }
 
     pub async fn apply_yaml(&self, yaml: &str) -> Result<Vec<String>> {
@@ -427,27 +450,6 @@ impl ClusterManager {
                 let _ = err_tx.send(message).await;
             }
         })
-    }
-
-    fn scope_key(&self) -> ScopeKey {
-        ScopeKey {
-            context: self.context.clone(),
-            namespace: self.namespace.clone(),
-        }
-    }
-
-    fn save_scope_cache(&mut self) {
-        let key = self.scope_key();
-        self.scope_cache.insert(key, self.watch.all_snapshots());
-        self.crd_cache
-            .insert(self.context.clone(), self.crd_targets.clone());
-    }
-
-    fn restore_scope_cache(&mut self) {
-        let key = self.scope_key();
-        if let Some(snapshots) = self.scope_cache.get(&key).cloned() {
-            self.watch.restore_snapshots(snapshots);
-        }
     }
 
     async fn list_namespaces_best_effort(client: &Client) -> Vec<String> {

@@ -1,9 +1,10 @@
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, RwLock};
 
 use futures::stream::BoxStream;
 use futures::StreamExt;
-use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet};
+use k8s_openapi::api::autoscaling::v1::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
 use k8s_openapi::api::networking::v1::Ingress;
@@ -30,8 +31,11 @@ struct StoreState {
     pods: Vec<ResourceRow>,
     deployments: Vec<ResourceRow>,
     statefulsets: Vec<ResourceRow>,
+    daemonsets: Vec<ResourceRow>,
+    replicasets: Vec<ResourceRow>,
     jobs: Vec<ResourceRow>,
     cronjobs: Vec<ResourceRow>,
+    hpas: Vec<ResourceRow>,
     services: Vec<ResourceRow>,
     ingresses: Vec<ResourceRow>,
     configmaps: Vec<ResourceRow>,
@@ -45,7 +49,9 @@ struct StoreState {
     rolebindings: Vec<ResourceRow>,
     clusterroles: Vec<ResourceRow>,
     clusterrolebindings: Vec<ResourceRow>,
-    revision: u64,
+    /// Per-kind revision so an update to one kind does not force the active kind
+    /// to re-clone its rows.
+    revisions: HashMap<ResourceKind, u64>,
 }
 
 struct KindWatch {
@@ -57,6 +63,8 @@ struct KindWatch {
 pub struct WatchController {
     state: Arc<RwLock<StoreState>>,
     watches: HashMap<ResourceKind, KindWatch>,
+    /// Background watch transitions the UI should surface (restart/ended).
+    events: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl WatchController {
@@ -64,6 +72,15 @@ impl WatchController {
         Self {
             state: Arc::new(RwLock::new(StoreState::default())),
             watches: HashMap::new(),
+            events: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
+    /// Drain pending watch events for the status/notification area.
+    pub fn drain_events(&self) -> Vec<String> {
+        match self.events.lock() {
+            Ok(mut events) => events.drain(..).collect(),
+            Err(poisoned) => poisoned.into_inner().drain(..).collect(),
         }
     }
 
@@ -100,7 +117,8 @@ impl WatchController {
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let state = Arc::clone(&self.state);
-        let task = spawn_kind_watch(client, namespace, kind, state, cancel_rx);
+        let events = Arc::clone(&self.events);
+        let task = spawn_kind_watch(client, namespace, kind, state, cancel_rx, events);
         self.watches.insert(kind, KindWatch { cancel_tx, task });
         Ok(())
     }
@@ -110,32 +128,25 @@ impl WatchController {
             let _ = w.cancel_tx.send(true);
             w.task.abort();
         }
-    }
-
-    pub async fn stop_all(&mut self) {
-        let kinds: Vec<ResourceKind> = self.watches.keys().copied().collect();
-        for kind in kinds {
-            self.stop_kind(kind).await;
-        }
-    }
-
-    pub fn all_snapshots(&self) -> HashMap<ResourceKind, ResourceSnapshot> {
-        ResourceKind::ALL
-            .iter()
-            .filter(|k| k.uses_watch())
-            .map(|&kind| (kind, self.snapshot(kind)))
-            .collect()
-    }
-
-    pub fn restore_snapshots(&mut self, snapshots: HashMap<ResourceKind, ResourceSnapshot>) {
+        // Free rows for a kind we no longer watch. Without this, every visited
+        // kind/namespace accumulated another Vec<ResourceRow> for the session.
         let mut guard = self
             .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (kind, snap) in snapshots {
-            apply_rows(&mut guard, kind, snap.rows);
+        apply_rows(&mut guard, kind, Vec::new());
+        *guard.revisions.entry(kind).or_insert(0) += 1;
+    }
+
+    pub async fn stop_all(&mut self) {
+        let kinds: Vec<ResourceKind> = ResourceKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| kind.uses_watch())
+            .collect();
+        for kind in kinds {
+            self.stop_kind(kind).await;
         }
-        guard.revision += 1;
     }
 
     pub fn snapshot(&self, kind: ResourceKind) -> ResourceSnapshot {
@@ -146,17 +157,17 @@ impl WatchController {
         let rows = rows_for_kind(&guard, kind);
         ResourceSnapshot {
             rows,
-            revision: guard.revision,
+            revision: *guard.revisions.get(&kind).unwrap_or(&0),
         }
     }
 
     /// Cheap revision check so callers can skip cloning rows when nothing changed.
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self, kind: ResourceKind) -> u64 {
         let guard = self
             .state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.revision
+        *guard.revisions.get(&kind).unwrap_or(&0)
     }
 }
 
@@ -171,8 +182,11 @@ fn rows_for_kind(guard: &StoreState, kind: ResourceKind) -> Vec<ResourceRow> {
         ResourceKind::Pod => guard.pods.clone(),
         ResourceKind::Deployment => guard.deployments.clone(),
         ResourceKind::StatefulSet => guard.statefulsets.clone(),
+        ResourceKind::DaemonSet => guard.daemonsets.clone(),
+        ResourceKind::ReplicaSet => guard.replicasets.clone(),
         ResourceKind::Job => guard.jobs.clone(),
         ResourceKind::CronJob => guard.cronjobs.clone(),
+        ResourceKind::HorizontalPodAutoscaler => guard.hpas.clone(),
         ResourceKind::Service => guard.services.clone(),
         ResourceKind::Ingress => guard.ingresses.clone(),
         ResourceKind::ConfigMap => guard.configmaps.clone(),
@@ -195,8 +209,11 @@ fn apply_rows(guard: &mut StoreState, kind: ResourceKind, rows: Vec<ResourceRow>
         ResourceKind::Pod => guard.pods = rows,
         ResourceKind::Deployment => guard.deployments = rows,
         ResourceKind::StatefulSet => guard.statefulsets = rows,
+        ResourceKind::DaemonSet => guard.daemonsets = rows,
+        ResourceKind::ReplicaSet => guard.replicasets = rows,
         ResourceKind::Job => guard.jobs = rows,
         ResourceKind::CronJob => guard.cronjobs = rows,
+        ResourceKind::HorizontalPodAutoscaler => guard.hpas = rows,
         ResourceKind::Service => guard.services = rows,
         ResourceKind::Ingress => guard.ingresses = rows,
         ResourceKind::ConfigMap => guard.configmaps = rows,
@@ -220,6 +237,7 @@ fn spawn_kind_watch(
     kind: ResourceKind,
     state: Arc<RwLock<StoreState>>,
     cancel_rx: watch::Receiver<bool>,
+    events: Arc<Mutex<VecDeque<String>>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut cancel_rx = cancel_rx;
@@ -240,6 +258,12 @@ fn spawn_kind_watch(
                 "kubernetes watch stream ended; restarting in {:?}",
                 backoff
             );
+            if let Ok(mut events) = events.lock() {
+                events.push_back(format!("watch for {:?} restarted (stream ended)", kind));
+                while events.len() > 100 {
+                    events.pop_front();
+                }
+            }
             tokio::select! {
                 _ = tokio::time::sleep(backoff) => {}
                 changed = cancel_rx.changed() => {
@@ -277,7 +301,7 @@ async fn run_kind_stream(
                             .write()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         apply_rows(&mut guard, kind, rows);
-                        guard.revision += 1;
+                        *guard.revisions.entry(kind).or_insert(0) += 1;
                         progressed = true;
                     }
                     None => return progressed,
@@ -297,8 +321,13 @@ fn stream_for_kind(
         ResourceKind::Pod => Box::pin(watch_pods(client.clone(), ns)),
         ResourceKind::Deployment => Box::pin(watch_deployments(client.clone(), ns)),
         ResourceKind::StatefulSet => Box::pin(watch_statefulsets(client.clone(), ns)),
+        ResourceKind::DaemonSet => Box::pin(kinds_ext::watch_daemonsets(client.clone(), ns)),
+        ResourceKind::ReplicaSet => Box::pin(kinds_ext::watch_replicasets(client.clone(), ns)),
         ResourceKind::Job => Box::pin(watch_jobs(client.clone(), ns)),
         ResourceKind::CronJob => Box::pin(watch_cronjobs(client.clone(), ns)),
+        ResourceKind::HorizontalPodAutoscaler => {
+            Box::pin(kinds_ext::watch_hpas(client.clone(), ns))
+        }
         ResourceKind::Service => Box::pin(watch_services(client.clone(), ns)),
         ResourceKind::Ingress => Box::pin(watch_ingresses(client.clone(), ns)),
         ResourceKind::ConfigMap => Box::pin(watch_configmaps(client.clone(), ns)),
@@ -326,7 +355,7 @@ pub(crate) enum WatchDelta {
     Noop,
 }
 
-pub(crate) fn apply_delta(map: &mut HashMap<String, ResourceRow>, delta: WatchDelta) {
+pub(crate) fn apply_delta(map: &mut BTreeMap<String, ResourceRow>, delta: WatchDelta) {
     match delta {
         WatchDelta::Upsert(row) if !row.name.is_empty() => {
             map.insert(row.name.clone(), *row);
@@ -353,11 +382,9 @@ fn watch_pods(client: Client, namespace: String) -> impl futures::Stream<Item = 
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -379,11 +406,9 @@ fn watch_deployments(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -405,11 +430,9 @@ fn watch_statefulsets(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -428,11 +451,9 @@ fn watch_jobs(client: Client, namespace: String) -> impl futures::Stream<Item = 
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -454,11 +475,9 @@ fn watch_cronjobs(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -480,11 +499,9 @@ fn watch_services(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -506,11 +523,9 @@ fn watch_ingresses(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -532,11 +547,9 @@ fn watch_configmaps(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -560,11 +573,9 @@ fn watch_secrets(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -582,11 +593,9 @@ fn watch_namespaces(client: Client) -> impl futures::Stream<Item = Vec<ResourceR
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -604,11 +613,9 @@ fn watch_nodes(client: Client) -> impl futures::Stream<Item = Vec<ResourceRow>> 
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -1009,6 +1016,26 @@ pub async fn list_initial_rows(
                 .map(|s| statefulset_to_row(s, namespace))
                 .collect())
         }
+        ResourceKind::DaemonSet => {
+            let api: Api<DaemonSet> = Api::namespaced(client.clone(), namespace);
+            Ok(api
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|d| kinds_ext::daemonset_to_row(d, namespace))
+                .collect())
+        }
+        ResourceKind::ReplicaSet => {
+            let api: Api<ReplicaSet> = Api::namespaced(client.clone(), namespace);
+            Ok(api
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|r| kinds_ext::replicaset_to_row(r, namespace))
+                .collect())
+        }
         ResourceKind::Job => {
             let api: Api<Job> = Api::namespaced(client.clone(), namespace);
             Ok(api
@@ -1027,6 +1054,16 @@ pub async fn list_initial_rows(
                 .items
                 .iter()
                 .map(|c| cronjob_to_row(c, namespace))
+                .collect())
+        }
+        ResourceKind::HorizontalPodAutoscaler => {
+            let api: Api<HorizontalPodAutoscaler> = Api::namespaced(client.clone(), namespace);
+            Ok(api
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|h| kinds_ext::hpa_to_row(h, namespace))
                 .collect())
         }
         ResourceKind::Service => {

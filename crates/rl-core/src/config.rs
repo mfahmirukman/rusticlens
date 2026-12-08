@@ -41,8 +41,12 @@ fn dirs_home() -> PathBuf {
 pub async fn config_for_context(context: &str) -> Result<Config> {
     let mut kubeconfig = load_kubeconfig()?;
     // TUI/GUI owns stdin. Default kube exec auth inherits the tty and steals key
-    // presses (so `q` cannot quit while connecting). Force non-interactive exec.
-    disable_interactive_exec(&mut kubeconfig);
+    // presses (so `q` cannot quit while connecting). Force non-interactive exec
+    // unless the user explicitly opts in for device-code/browser auth flows.
+    let interactive = exec_interactive_allowed();
+    if !interactive {
+        disable_interactive_exec(&mut kubeconfig);
+    }
     kubeconfig.current_context = Some(context.to_string());
     let mut config = Config::from_custom_kubeconfig(
         kubeconfig,
@@ -53,10 +57,21 @@ pub async fn config_for_context(context: &str) -> Result<Config> {
     )
     .await
     .map_err(Error::from)?;
-    if let Some(exec) = config.auth_info.exec.as_mut() {
-        exec.interactive_mode = Some(kube::config::ExecInteractiveMode::Never);
+    if !interactive {
+        if let Some(exec) = config.auth_info.exec.as_mut() {
+            exec.interactive_mode = Some(kube::config::ExecInteractiveMode::Never);
+        }
     }
     Ok(config)
+}
+
+/// `RUSTICLENS_EXEC_INTERACTIVE=1` allows exec credential plugins to prompt
+/// (device-code/browser auth). Off by default so the TUI keeps stdin.
+fn exec_interactive_allowed() -> bool {
+    matches!(
+        std::env::var("RUSTICLENS_EXEC_INTERACTIVE").as_deref(),
+        Ok("1" | "true" | "TRUE" | "yes" | "YES")
+    )
 }
 
 fn disable_interactive_exec(kubeconfig: &mut Kubeconfig) {

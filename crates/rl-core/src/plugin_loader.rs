@@ -13,6 +13,9 @@ pub struct PluginManifest {
     /// Shell command invoked on cluster connect. Env: `RUSTICLENS_CONTEXT`.
     #[serde(default)]
     pub on_connect: Option<String>,
+    /// Shell command invoked when leaving a context. Env: `RUSTICLENS_CONTEXT`.
+    #[serde(default)]
+    pub on_disconnect: Option<String>,
 }
 
 struct ManifestPlugin {
@@ -28,37 +31,88 @@ impl RusticlensPlugin for ManifestPlugin {
         let Some(cmd) = &self.manifest.on_connect else {
             return Ok(());
         };
-        // Never inherit stdout/stderr — writing to the tty corrupts ratatui / egui
-        // when the user has a TUI attached to the same terminal.
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg(cmd)
-            .env("RUSTICLENS_CONTEXT", context)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|err| err.to_string())?;
-        // Reap the child (dropping a std::process::Child leaves a zombie) and
-        // bound a hung hook to 60s.
-        std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
+        spawn_hook(&self.manifest.name, cmd, context)
+    }
+
+    fn on_cluster_disconnected(&self, context: &str) -> Result<(), String> {
+        let Some(cmd) = &self.manifest.on_disconnect else {
+            return Ok(());
+        };
+        spawn_hook(&self.manifest.name, cmd, context)
+    }
+}
+
+/// Run a plugin hook with output captured to `~/.cache/rusticlens/plugins/<name>.log`,
+/// reaping the child (no zombies) with a 60s cap. Never writes to the tty, since
+/// that corrupts ratatui/egui.
+fn spawn_hook(plugin: &str, cmd: &str, context: &str) -> Result<(), String> {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(cmd)
+        .env("RUSTICLENS_CONTEXT", context)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    if let Some(path) = plugin_log_path(plugin) {
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            if let Ok(err) = file.try_clone() {
+                command.stdout(std::process::Stdio::from(file));
+                command.stderr(std::process::Stdio::from(err));
+            }
+        }
+    }
+
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    let name = plugin.to_string();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    tracing::info!(plugin = %name, %status, "plugin hook finished");
+                    break;
+                }
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    tracing::warn!(plugin = %name, "plugin hook timed out after 60s");
+                    break;
                 }
             }
-        });
-        Ok(())
-    }
+        }
+    });
+    Ok(())
+}
+
+fn plugin_log_path(name: &str) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("rusticlens").join("plugins");
+    std::fs::create_dir_all(&dir).ok()?;
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Some(dir.join(format!("{safe}.log")))
 }
 
 pub fn plugins_dir() -> std::path::PathBuf {
@@ -112,8 +166,10 @@ pub fn write_example_manifest_if_missing() {
 name = "example"
 description = "Logs when a cluster connection succeeds"
 
-# Optional shell hook (runs in background via `sh -c`)
+# Optional shell hooks (run in background via `sh -c`; output is written to
+# ~/.cache/rusticlens/plugins/<name>.log)
 on_connect = "echo \"rusticlens connected to $RUSTICLENS_CONTEXT\""
+on_disconnect = "echo \"rusticlens leaving $RUSTICLENS_CONTEXT\""
 "#;
     let _ = fs::write(path, example);
 }

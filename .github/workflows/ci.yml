@@ -38,10 +38,22 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --all
+        run: cargo test --locked --all
 
       - name: Build release
-        run: cargo build --release --all
+        run: cargo build --locked --release --all
+
+  kind-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: helm/kind-action@v1
+      - name: Kind API smoke
+        env:
+          RUSTICLENS_KIND_E2E: "1"
+        run: cargo test --locked -p rl-core --test kind_smoke -- --ignored --nocapture

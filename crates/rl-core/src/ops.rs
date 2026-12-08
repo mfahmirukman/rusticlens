@@ -1,5 +1,6 @@
 use futures::{AsyncBufReadExt, StreamExt};
-use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet};
+use k8s_openapi::api::autoscaling::v1::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
     ConfigMap, Namespace, Node, PersistentVolumeClaim, Pod, Secret, Service,
@@ -41,6 +42,7 @@ pub async fn get_resource_yaml(
     kind: ResourceKind,
     name: &str,
     crd_target: Option<&CrdTarget>,
+    reveal_secrets: bool,
 ) -> Result<String> {
     let yaml = match kind {
         ResourceKind::Pod => {
@@ -53,6 +55,18 @@ pub async fn get_resource_yaml(
         }
         ResourceKind::StatefulSet => {
             let api: Api<StatefulSet> = Api::namespaced(client.clone(), namespace);
+            serde_yaml::to_string(&api.get(name).await?)?
+        }
+        ResourceKind::DaemonSet => {
+            let api: Api<DaemonSet> = Api::namespaced(client.clone(), namespace);
+            serde_yaml::to_string(&api.get(name).await?)?
+        }
+        ResourceKind::ReplicaSet => {
+            let api: Api<ReplicaSet> = Api::namespaced(client.clone(), namespace);
+            serde_yaml::to_string(&api.get(name).await?)?
+        }
+        ResourceKind::HorizontalPodAutoscaler => {
+            let api: Api<HorizontalPodAutoscaler> = Api::namespaced(client.clone(), namespace);
             serde_yaml::to_string(&api.get(name).await?)?
         }
         ResourceKind::Job => {
@@ -125,7 +139,27 @@ pub async fn get_resource_yaml(
             get_dynamic_yaml(client, namespace, &target.group, &target.display_name, name).await?
         }
     };
-    Ok(yaml)
+    if kind == ResourceKind::Secret && !reveal_secrets {
+        Ok(mask_secret_yaml(yaml))
+    } else {
+        Ok(yaml)
+    }
+}
+
+/// Redact Secret payload values for the describe view; the edit path passes
+/// `reveal_secrets = true` so a save does not overwrite data with placeholders.
+fn mask_secret_yaml(yaml: String) -> String {
+    let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(&yaml) else {
+        return yaml;
+    };
+    for key in ["data", "stringData"] {
+        if let Some(map) = value.get_mut(key).and_then(|v| v.as_mapping_mut()) {
+            for (_k, v) in map.iter_mut() {
+                *v = serde_yaml::Value::String("<redacted>".into());
+            }
+        }
+    }
+    serde_yaml::to_string(&value).unwrap_or(yaml)
 }
 
 pub async fn delete_resource(
@@ -157,6 +191,21 @@ pub async fn delete_resource(
         }
         ResourceKind::StatefulSet => {
             Api::<StatefulSet>::namespaced(client.clone(), namespace)
+                .delete(name, &params)
+                .await?;
+        }
+        ResourceKind::DaemonSet => {
+            Api::<DaemonSet>::namespaced(client.clone(), namespace)
+                .delete(name, &params)
+                .await?;
+        }
+        ResourceKind::ReplicaSet => {
+            Api::<ReplicaSet>::namespaced(client.clone(), namespace)
+                .delete(name, &params)
+                .await?;
+        }
+        ResourceKind::HorizontalPodAutoscaler => {
+            Api::<HorizontalPodAutoscaler>::namespaced(client.clone(), namespace)
                 .delete(name, &params)
                 .await?;
         }
@@ -274,6 +323,15 @@ pub const LOG_CHUNK_LINES: i64 = 500;
 pub const LOG_INITIAL_TAIL_LINES: i64 = 500;
 /// Poll interval for incremental log fetches via `sinceTime`.
 pub const LOG_POLL_INTERVAL_SECS: u64 = 10;
+
+/// Poll interval override: `RUSTICLENS_LOG_POLL_SECS` (default 10s).
+pub fn log_poll_interval_secs() -> u64 {
+    std::env::var("RUSTICLENS_LOG_POLL_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(LOG_POLL_INTERVAL_SECS)
+}
 /// Must match `rl-app` log tab line cap (used to bound older-log API requests).
 pub const LOG_BUFFER_MAX_LINES: usize = 2_000;
 /// Hard caps for a single log API fetch, so a chatty pod cannot spike memory.
@@ -538,12 +596,13 @@ pub async fn poll_multi_pod_logs(
     }
 
     const MULTI_TAIL: i64 = 80;
-    let interval = std::time::Duration::from_secs(LOG_POLL_INTERVAL_SECS);
+    let poll_secs = log_poll_interval_secs();
+    let interval = std::time::Duration::from_secs(poll_secs);
     let total = pod_names.len();
 
     if tx
         .send(format!(
-            "Fetching recent logs from {total} pod(s)… (poll every {LOG_POLL_INTERVAL_SECS}s)"
+            "Fetching recent logs from {total} pod(s)… (poll every {poll_secs}s)"
         ))
         .await
         .is_err()
@@ -611,7 +670,7 @@ pub async fn poll_multi_pod_logs(
 
     if tx
         .send(format!(
-            "--- polling {total} pod(s) every {LOG_POLL_INTERVAL_SECS}s (Esc to close) ---"
+            "--- polling {total} pod(s) every {poll_secs}s (Esc to close) ---"
         ))
         .await
         .is_err()
@@ -728,7 +787,13 @@ pub fn kubectl_rollout_restart_command(namespace: &str, name: &str) -> String {
 /// Default Job name for a manual CronJob trigger (`<cronjob>-manual-<UTC stamp>`).
 pub fn manual_job_name(name: &str) -> String {
     let suffix = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
-    format!("{name}-manual-{suffix}")
+    // Kubernetes object names are limited to 63 characters. A long CronJob
+    // name plus "-manual-<14-digit stamp>" would exceed that and be rejected.
+    let tail = format!("-manual-{suffix}");
+    let max_base = 63usize.saturating_sub(tail.len());
+    let base: String = name.chars().take(max_base).collect();
+    let base = base.trim_end_matches('-');
+    format!("{base}{tail}")
 }
 
 pub async fn trigger_cronjob(
@@ -800,6 +865,11 @@ pub async fn restart_statefulset(client: &Client, namespace: &str, name: &str) -
     rollout_restart_patch(&api, name).await
 }
 
+pub async fn restart_daemonset(client: &Client, namespace: &str, name: &str) -> Result<()> {
+    let api: Api<DaemonSet> = Api::namespaced(client.clone(), namespace);
+    rollout_restart_patch(&api, name).await
+}
+
 async fn rollout_restart_patch<K>(api: &Api<K>, name: &str) -> Result<()>
 where
     K: kube::Resource<DynamicType = ()>
@@ -845,6 +915,16 @@ pub async fn scale_statefulset(
     scale_replicas_patch(&api, name, replicas).await
 }
 
+pub async fn scale_replicaset(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+    replicas: i32,
+) -> Result<()> {
+    let api: Api<ReplicaSet> = Api::namespaced(client.clone(), namespace);
+    scale_replicas_patch(&api, name, replicas).await
+}
+
 async fn scale_replicas_patch<K>(api: &Api<K>, name: &str, replicas: i32) -> Result<()>
 where
     K: kube::Resource<DynamicType = ()>
@@ -867,7 +947,9 @@ pub async fn apply_yaml(
     discovery: &Discovery,
     force: bool,
 ) -> Result<Vec<String>> {
-    let mut applied = Vec::new();
+    // First pass: parse + resolve every document. A malformed later document
+    // must not leave earlier documents applied.
+    let mut prepared: Vec<(Api<DynamicObject>, String, String, serde_json::Value)> = Vec::new();
 
     for doc in serde_yaml::Deserializer::from_str(yaml) {
         let yaml_value: serde_yaml::Value = Deserialize::deserialize(doc)?;
@@ -910,6 +992,12 @@ pub async fn apply_yaml(
             Api::<DynamicObject>::namespaced_with(client.clone(), &namespace, &ar)
         };
 
+        prepared.push((api, kind_str, name, json));
+    }
+
+    // Second pass: apply in order.
+    let mut applied = Vec::new();
+    for (api, kind_str, name, json) in prepared {
         let pp = if force {
             PatchParams::apply("rusticlens").force()
         } else {
@@ -944,6 +1032,14 @@ pub async fn list_crd_targets(client: &Client) -> Result<Vec<CrdTarget>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_job_name_fits_kubernetes_limit() {
+        let long = "a".repeat(60);
+        let name = super::manual_job_name(&long);
+        assert!(name.len() <= 63, "got {} chars: {name}", name.len());
+        assert!(name.ends_with(&name[name.len() - 14..]));
+    }
 
     #[test]
     fn kubectl_exec_formats_command() {

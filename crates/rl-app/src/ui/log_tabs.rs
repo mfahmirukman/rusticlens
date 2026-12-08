@@ -62,6 +62,12 @@ impl LogTab {
     }
 
     fn append_line(&mut self, line: String) {
+        // Strip once at ingest instead of per visible line on every repaint.
+        let line = if line.contains('\x1b') {
+            rl_core::ops::strip_ansi_codes(&line)
+        } else {
+            line
+        };
         self.lines.push(line);
         self.trim_to_limits();
     }
@@ -70,7 +76,16 @@ impl LogTab {
         if lines.is_empty() {
             return;
         }
-        let mut merged = lines.to_vec();
+        let mut merged: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                if line.contains('\x1b') {
+                    rl_core::ops::strip_ansi_codes(line)
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
         merged.append(&mut self.lines);
         self.lines = merged;
         self.trim_to_limits();

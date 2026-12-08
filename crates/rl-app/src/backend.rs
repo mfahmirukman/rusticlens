@@ -308,7 +308,7 @@ async fn run_backend_loop(
     let mut embedded_exec: Option<EmbeddedExecSession> = None;
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
     let mut list_tick = tokio::time::interval(std::time::Duration::from_secs(3));
-    let log_poll_interval = std::time::Duration::from_secs(rl_core::ops::LOG_POLL_INTERVAL_SECS);
+    let log_poll_interval = std::time::Duration::from_secs(rl_core::ops::log_poll_interval_secs());
 
     loop {
         if exclusive.as_ref().is_some_and(|e| e.handle.is_finished()) {
@@ -609,7 +609,7 @@ async fn handle_command(
             let event_tx = event_tx.clone();
             tokio::spawn(async move {
                 let guard = shared.read().await;
-                match guard.resource_yaml(kind, &name).await {
+                match guard.resource_yaml_masked(kind, &name).await {
                     Ok(yaml) => {
                         let _ = event_tx.send(BackendEvent::YamlLoaded { name, yaml });
                     }
@@ -1157,7 +1157,7 @@ async fn start_log_poll(
             log_info!(
                 tab_id,
                 pod = %pod_name,
-                poll_secs = rl_core::ops::LOG_POLL_INTERVAL_SECS,
+                poll_secs = rl_core::ops::log_poll_interval_secs(),
                 "started log polling (initial tail + sinceTime)"
             );
             log_polls.insert(

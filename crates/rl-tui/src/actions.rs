@@ -78,6 +78,28 @@ pub fn actions_for_kind(kind: ResourceKind, has_selection: bool) -> Vec<ActionIt
             items.push(item("edit", "Edit YAML…", PendingAction::EditYaml));
             items.push(item("delete", "Delete", PendingAction::Delete));
         }
+        ResourceKind::DaemonSet => {
+            items.push(item("restart", "Rollout restart", PendingAction::Restart));
+            items.push(item(
+                "fav",
+                "Toggle favorite",
+                PendingAction::ToggleFavorite,
+            ));
+            items.push(item("apply", "Apply YAML…", PendingAction::ApplyYaml));
+            items.push(item("edit", "Edit YAML…", PendingAction::EditYaml));
+            items.push(item("delete", "Delete", PendingAction::Delete));
+        }
+        ResourceKind::ReplicaSet => {
+            items.push(item("scale", "Scale", PendingAction::Scale));
+            items.push(item(
+                "fav",
+                "Toggle favorite",
+                PendingAction::ToggleFavorite,
+            ));
+            items.push(item("apply", "Apply YAML…", PendingAction::ApplyYaml));
+            items.push(item("edit", "Edit YAML…", PendingAction::EditYaml));
+            items.push(item("delete", "Delete", PendingAction::Delete));
+        }
         _ => {
             items.push(item(
                 "fav",

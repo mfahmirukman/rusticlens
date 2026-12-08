@@ -1,0 +1,19 @@
+# Maintainer: mfahmirukman <https://github.com/mfahmirukman>
+pkgname=rusticlens-bin
+pkgver=0.6.7
+pkgrel=1
+pkgdesc="Native Rust Kubernetes IDE (GUI + TUI, no Electron)"
+arch=('x86_64')
+url="https://github.com/mfahmirukman/rusticlens"
+license=('MIT')
+provides=('rusticlens' 'rusticlens-tui')
+conflicts=('rusticlens')
+source=("${url}/releases/download/v${pkgver}/rusticlens-${pkgver}-linux-x86_64.tar.gz")
+# Update on each release: sha256 of the linux-x86_64 tarball.
+sha256sums=('REPLACE_WITH_RELEASE_SHA256')
+
+package() {
+  install -Dm755 "${srcdir}/rusticlens" "${pkgdir}/usr/bin/rusticlens"
+  install -Dm755 "${srcdir}/rusticlens-tui" "${pkgdir}/usr/bin/rusticlens-tui"
+  install -Dm644 "${srcdir}/../LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE" 2>/dev/null || true
+}

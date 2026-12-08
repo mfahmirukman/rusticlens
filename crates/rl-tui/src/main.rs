@@ -41,11 +41,17 @@ const MOUSE_ENABLE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const MOUSE_DISABLE: &[u8] =
     b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1015l\x1b[?1001l\x1b[?1004l\x1b[?2004l";
 
-#[tokio::main]
+#[tokio::main(worker_threads = 2)]
 async fn main() -> io::Result<()> {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("rusticlens-tui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if std::env::args().any(|a| a == "--doctor") {
+        return run_doctor().await;
+    }
+    if std::env::args().any(|a| a == "--check-update") {
+        return run_check_update().await;
     }
 
     // `--editor CMD` overrides `$VISUAL`/`$EDITOR` for apply/edit YAML. Supports
@@ -84,6 +90,7 @@ async fn main() -> io::Result<()> {
     // Always restore termios / mouse / alt-screen — including on panic and early returns.
     let original_hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        write_crash_log(info);
         restore_terminal();
         original_hook(info);
     }));
@@ -97,6 +104,11 @@ async fn main() -> io::Result<()> {
     }
     let result = run(&mut terminal, &mut app).await;
 
+    if let Some(manager) = app.manager.clone() {
+        if let Ok(guard) = manager.try_read() {
+            guard.notify_disconnected();
+        }
+    }
     for (_, session) in app.port_forwards.drain() {
         session.stop();
     }
@@ -107,6 +119,114 @@ async fn main() -> io::Result<()> {
     // Final belt-and-suspenders after Terminal is about to drop.
     restore_terminal();
     result
+}
+
+/// `--doctor`: print local environment/diagnostic information without connecting.
+async fn run_doctor() -> io::Result<()> {
+    println!(
+        "rusticlens-tui {} — environment diagnostics\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("OS: {}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    println!(
+        "TERM: {}",
+        std::env::var("TERM").unwrap_or_else(|_| "(unset)".into())
+    );
+    println!(
+        "SSH: {}",
+        if std::env::var_os("SSH_CONNECTION").is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    println!(
+        "DISPLAY: {}",
+        std::env::var("DISPLAY").unwrap_or_else(|_| "(unset)".into())
+    );
+    println!(
+        "WAYLAND_DISPLAY: {}",
+        std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "(unset)".into())
+    );
+    println!();
+    for (bin, args) in [
+        ("kubectl", &["version", "--client"][..]),
+        ("wl-copy", &["--version"][..]),
+        ("xclip", &["-version"][..]),
+        ("xsel", &["--version"][..]),
+        ("tmux", &["-V"][..]),
+    ] {
+        print_tool(bin, args);
+    }
+    println!();
+    match rl_core::ClusterManager::list_contexts().await {
+        Ok(contexts) => {
+            println!("kubeconfig contexts: {}", contexts.len());
+            for context in contexts.iter().take(20) {
+                println!("  - {context}");
+            }
+            if contexts.len() > 20 {
+                println!("  … {} more", contexts.len() - 20);
+            }
+        }
+        Err(err) => println!("kubeconfig: ERROR: {}", err.user_message()),
+    }
+    println!();
+    println!("Metrics-server/RBAC checks need a live cluster; --doctor does not connect.");
+    Ok(())
+}
+
+fn print_tool(bin: &str, args: &[&str]) {
+    match Command::new(bin)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(status) if status.success() => println!("{bin}: ok"),
+        Ok(status) => println!("{bin}: found (exit {status})"),
+        Err(_) => println!("{bin}: not found"),
+    }
+}
+
+/// `--check-update`: compare the installed version with the latest GitHub release.
+async fn run_check_update() -> io::Result<()> {
+    println!("rusticlens-tui {}", env!("CARGO_PKG_VERSION"));
+    let output = Command::new("curl")
+        .args([
+            "-fsSL",
+            "https://api.github.com/repos/mfahmirukman/rusticlens/releases/latest",
+        ])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let body = String::from_utf8_lossy(&out.stdout);
+            let latest = body
+                .split("\"tag_name\":\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or("")
+                .trim_start_matches('v');
+            if latest.is_empty() {
+                println!("Could not parse the latest release tag.");
+            } else if latest == env!("CARGO_PKG_VERSION") {
+                println!("Up to date (v{latest}).");
+            } else {
+                println!(
+                    "Update available: v{latest} (installed v{}).",
+                    env!("CARGO_PKG_VERSION")
+                );
+                println!(
+                    "Upgrade: curl -fsSL https://raw.githubusercontent.com/mfahmirukman/rusticlens/develop/scripts/install.sh | bash"
+                );
+            }
+        }
+        _ => {
+            println!("Could not reach GitHub (curl missing or offline).");
+            println!("Upgrade manually with scripts/install.sh.");
+        }
+    }
+    Ok(())
 }
 
 fn mouse_wanted() -> bool {
@@ -349,6 +469,28 @@ fn drain_os_tty_input() {
     }
 }
 
+/// Append panic details to the cache dir so a crash after leaving the alternate
+/// screen is still diagnosable.
+fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("rusticlens");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("crash.log"))
+    {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "=== unix {ts} ===\n{info}\n");
+    }
+}
+
 /// Route tracing to a log file — never to the tty (that garbles the ratatui frame).
 fn init_tui_tracing() {
     let log_path = {
@@ -362,6 +504,15 @@ fn init_tui_tracing() {
         let _ = std::fs::create_dir_all(&dir);
         dir.join("tui.log")
     };
+
+    // Keep the log bounded: rotate once past 5 MiB.
+    const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+    if std::fs::metadata(&log_path)
+        .map(|m| m.len() > MAX_LOG_BYTES)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
+    }
 
     let file = match std::fs::OpenOptions::new()
         .create(true)
@@ -452,6 +603,8 @@ async fn run(
         if app.is_connected() && !app.log_view_open() {
             app.poll_snapshots();
         }
+        app.poll_notifications();
+        app.poll_port_forward_health();
 
         app.poll_kind_load().await;
         app.poll_pending_op().await;
@@ -962,6 +1115,7 @@ fn handle_log_key(app: &mut TuiApp, key: KeyEvent) -> bool {
         KeyCode::PageUp => app.log_scroll(-10),
         KeyCode::PageDown => app.log_scroll(10),
         KeyCode::Char('f') => app.log_toggle_follow(),
+        KeyCode::Char('t') => app.log_toggle_timestamps(),
         KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             app.log_follow_bottom()
         }

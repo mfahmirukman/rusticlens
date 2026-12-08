@@ -1,6 +1,8 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use futures::StreamExt;
+use k8s_openapi::api::apps::v1::{DaemonSet, ReplicaSet};
+use k8s_openapi::api::autoscaling::v1::HorizontalPodAutoscaler;
 use k8s_openapi::api::core::v1::PersistentVolumeClaim;
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding};
@@ -197,11 +199,9 @@ pub fn watch_networkpolicies(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -222,11 +222,9 @@ pub fn watch_pvcs(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -244,11 +242,9 @@ pub fn watch_storageclasses(client: Client) -> impl futures::Stream<Item = Vec<R
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -269,11 +265,9 @@ pub fn watch_roles(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -294,11 +288,9 @@ pub fn watch_rolebindings(
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -316,11 +308,9 @@ pub fn watch_clusterroles(client: Client) -> impl futures::Stream<Item = Vec<Res
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -338,11 +328,9 @@ pub fn watch_clusterrolebindings(client: Client) -> impl futures::Stream<Item = 
                 WatchDelta::Noop
             }
         })
-        .scan(HashMap::<String, ResourceRow>::new(), |map, delta| {
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
             apply_delta(map, delta);
-            let mut values: Vec<_> = map.values().cloned().collect();
-            values.sort_by(|a, b| a.name.cmp(&b.name));
-            futures::future::ready(Some(values))
+            futures::future::ready(Some(map.values().cloned().collect()))
         })
 }
 
@@ -430,4 +418,147 @@ pub async fn list_clusterrolebindings(client: &Client) -> crate::error::Result<V
         .iter()
         .map(clusterrolebinding_to_row)
         .collect())
+}
+
+// ---------------------------------------------------------------------------
+// DaemonSet / ReplicaSet / HorizontalPodAutoscaler
+// ---------------------------------------------------------------------------
+
+pub fn daemonset_to_row(ds: &DaemonSet, namespace: &str) -> ResourceRow {
+    let name = ds.metadata.name.clone().unwrap_or_default();
+    let status = ds.status.as_ref();
+    let ready = status.map(|s| s.number_ready).unwrap_or(0);
+    let desired = status.map(|s| s.desired_number_scheduled).unwrap_or(0);
+    let phase = if desired > 0 && ready == desired {
+        "Ready"
+    } else {
+        "Progressing"
+    };
+    ResourceRow::new(
+        name,
+        namespace.to_string(),
+        format!("{ready}/{desired}"),
+        phase.to_string(),
+        "-".to_string(),
+        format_age(ds.metadata.creation_timestamp.as_ref()),
+    )
+}
+
+pub fn watch_daemonsets(
+    client: Client,
+    namespace: String,
+) -> impl futures::Stream<Item = Vec<ResourceRow>> {
+    let api: Api<DaemonSet> = Api::namespaced(client, &namespace);
+    watcher(api, WatchConfig::default())
+        .map(move |event| match event {
+            Ok(Event::Apply(ds)) | Ok(Event::InitApply(ds)) => {
+                WatchDelta::Upsert(Box::new(daemonset_to_row(&ds, &namespace)))
+            }
+            Ok(Event::Delete(ds)) => WatchDelta::Remove(ds.metadata.name.unwrap_or_default()),
+            Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
+        })
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
+            apply_delta(map, delta);
+            futures::future::ready(Some(map.values().cloned().collect()))
+        })
+}
+
+pub fn replicaset_to_row(rs: &ReplicaSet, namespace: &str) -> ResourceRow {
+    let name = rs.metadata.name.clone().unwrap_or_default();
+    let status = rs.status.as_ref();
+    let ready = status.and_then(|s| s.ready_replicas).unwrap_or(0);
+    let desired = status
+        .map(|s| s.replicas)
+        .or_else(|| rs.spec.as_ref().and_then(|s| s.replicas))
+        .unwrap_or(0);
+    let phase = if desired > 0 && ready == desired {
+        "Ready"
+    } else {
+        "Progressing"
+    };
+    let mut row = ResourceRow::new(
+        name,
+        namespace.to_string(),
+        format!("{ready}/{desired}"),
+        phase.to_string(),
+        "-".to_string(),
+        format_age(rs.metadata.creation_timestamp.as_ref()),
+    );
+    row.controlled_by = rs
+        .metadata
+        .owner_references
+        .as_ref()
+        .and_then(|refs| refs.first())
+        .map(|owner| owner.kind.clone())
+        .unwrap_or_else(|| "-".into());
+    row
+}
+
+pub fn watch_replicasets(
+    client: Client,
+    namespace: String,
+) -> impl futures::Stream<Item = Vec<ResourceRow>> {
+    let api: Api<ReplicaSet> = Api::namespaced(client, &namespace);
+    watcher(api, WatchConfig::default())
+        .map(move |event| match event {
+            Ok(Event::Apply(rs)) | Ok(Event::InitApply(rs)) => {
+                WatchDelta::Upsert(Box::new(replicaset_to_row(&rs, &namespace)))
+            }
+            Ok(Event::Delete(rs)) => WatchDelta::Remove(rs.metadata.name.unwrap_or_default()),
+            Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
+        })
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
+            apply_delta(map, delta);
+            futures::future::ready(Some(map.values().cloned().collect()))
+        })
+}
+
+pub fn hpa_to_row(hpa: &HorizontalPodAutoscaler, namespace: &str) -> ResourceRow {
+    let name = hpa.metadata.name.clone().unwrap_or_default();
+    let status = hpa.status.as_ref();
+    let current = status.map(|s| s.current_replicas).unwrap_or(0);
+    let desired = status.map(|s| s.desired_replicas).unwrap_or(0);
+    let mut row = ResourceRow::new(
+        name,
+        namespace.to_string(),
+        format!("{current}/{desired}"),
+        "Active".to_string(),
+        "-".to_string(),
+        format_age(hpa.metadata.creation_timestamp.as_ref()),
+    );
+    if let Some(target) = hpa.spec.as_ref().map(|s| &s.scale_target_ref) {
+        row.controlled_by = format!("{}/{}", target.kind, target.name);
+    }
+    row
+}
+
+pub fn watch_hpas(
+    client: Client,
+    namespace: String,
+) -> impl futures::Stream<Item = Vec<ResourceRow>> {
+    let api: Api<HorizontalPodAutoscaler> = Api::namespaced(client, &namespace);
+    watcher(api, WatchConfig::default())
+        .map(move |event| match event {
+            Ok(Event::Apply(hpa)) | Ok(Event::InitApply(hpa)) => {
+                WatchDelta::Upsert(Box::new(hpa_to_row(&hpa, &namespace)))
+            }
+            Ok(Event::Delete(hpa)) => WatchDelta::Remove(hpa.metadata.name.unwrap_or_default()),
+            Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
+            Err(err) => {
+                tracing::warn!(error = %err, "kubernetes watch error");
+                WatchDelta::Noop
+            }
+        })
+        .scan(BTreeMap::<String, ResourceRow>::new(), |map, delta| {
+            apply_delta(map, delta);
+            futures::future::ready(Some(map.values().cloned().collect()))
+        })
 }

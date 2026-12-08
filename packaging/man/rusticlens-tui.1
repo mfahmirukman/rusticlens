@@ -1,0 +1,58 @@
+.TH RUSTICLENS-TUI 1 "" "rusticlens 0.6.7" "User Commands"
+.SH NAME
+rusticlens-tui \- terminal Kubernetes IDE (TUI)
+.SH SYNOPSIS
+.B rusticlens-tui
+[\fB--no-mouse\fR | \fB--mouse\fR]
+[\fB--editor\fR \fICMD\fR]
+[\fB--doctor\fR]
+[\fB--check-update\fR]
+.SH DESCRIPTION
+.B rusticlens-tui
+is the terminal front-end for rusticlens, a native Kubernetes IDE. It browses
+contexts, namespaces and resources, streams/polls pod logs, describes resources,
+and manages port-forwards over SSH-friendly terminals.
+.SH OPTIONS
+.TP
+.B --no-mouse, --mouse
+Disable or force mouse tracking (also RUSTICLENS_NO_MOUSE / RUSTICLENS_MOUSE).
+.TP
+.BI --editor " CMD"
+Editor command for apply/edit YAML (also persisted to settings).
+.TP
+.B --doctor
+Print local environment/tool diagnostics and exit (no cluster connection).
+.TP
+.B --check-update
+Compare the installed version with the latest GitHub release and exit.
+.SH ENVIRONMENT
+.TP
+.B RUSTICLENS_LOG_POLL_SECS
+Multi-pod log poll interval (default 10).
+.TP
+.B RUSTICLENS_EXEC_INTERACTIVE=1
+Allow kube exec credential plugins to prompt (device-code/browser auth).
+.TP
+.B RUSTICLENS_REVEAL_SECRETS=1
+Show Secret values in the describe view instead of <redacted>.
+.TP
+.B RUSTICLENS_TERMINAL
+Terminal emulator binary used for external log pop-outs.
+.TP
+.B RUST_LOG
+Tracing filter for ~/.cache/rusticlens/tui.log.
+.SH FILES
+.TP
+.I ~/.config/rusticlens/settings.json
+User settings (atomic, 0600).
+.TP
+.I ~/.cache/rusticlens/tui.log
+Tracing log (rotated at 5 MiB).
+.TP
+.I ~/.cache/rusticlens/crash.log
+Panic reports.
+.SH SEE ALSO
+.BR kubectl (1),
+.BR rusticlens (1)
+.SH AUTHOR
+mfahmirukman

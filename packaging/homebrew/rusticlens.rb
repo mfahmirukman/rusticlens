@@ -1,7 +1,7 @@
 class Rusticlens < Formula
   desc "Native Rust Kubernetes IDE (GUI + TUI, no Electron)"
   homepage "https://github.com/mfahmirukman/rusticlens"
-  version "0.7.0"
+  version "0.7.1"
   license "MIT"
 
   on_macos do

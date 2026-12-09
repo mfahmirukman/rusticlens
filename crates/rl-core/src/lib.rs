@@ -40,8 +40,9 @@ pub use plugin_loader::{
     write_example_manifest_if_missing,
 };
 pub use portforward::{
-    kubectl_port_forward_command, spawn_kubectl_attach_terminal, spawn_kubectl_exec_terminal,
-    spawn_kubectl_logs_terminal, spawn_kubectl_port_forward, spawn_kubectl_selector_logs_terminal,
+    external_terminal_available, kubectl_port_forward_command, spawn_kubectl_attach_terminal,
+    spawn_kubectl_exec_terminal, spawn_kubectl_logs_terminal, spawn_kubectl_port_forward,
+    spawn_kubectl_selector_logs_terminal,
 };
 pub use resources::CrdTarget;
 pub use resources::{ResourceCategory, ResourceKind, ResourceRow};

@@ -232,6 +232,8 @@ impl TuiApp {
     /// (e.g. finished CronJob runs), closing the terminal window before the
     /// logs can be read — those open in the built-in view instead.
     pub fn logs_external_for(&self, pod_status: &str) -> bool {
+        // `spawn_kubectl_logs_terminal` refuses without a usable display (SSH,
+        // headless) and the caller then falls back to the built-in log view.
         self.external_logs && !matches!(pod_status, "Succeeded" | "Failed")
     }
 

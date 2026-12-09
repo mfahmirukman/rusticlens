@@ -345,7 +345,7 @@ pub(super) fn draw_settings(
 pub(super) fn draw_help(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let body = "\
 Navigation: h/l focus · j/k move · Tab kind · c context · n namespace
-Resources: d detail · 1/2/3 Describe/Events/Metrics · drag anywhere to copy · L logs
+Resources: d detail · 1/2/3 Describe/Events/Metrics · drag anywhere to copy · L or Ctrl+L logs
 Search: / table filter · detail focus+/ or Ctrl+f find · n/N next/prev match · y copy name
 Logs: click focus · y/Ctrl+C copy · right-click/double-click copy line · f follow
 Detail pan: Shift/Alt/Ctrl+wheel or wheel on ←→ bar · ←/→ or </> · title shows col

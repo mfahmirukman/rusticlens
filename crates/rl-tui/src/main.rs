@@ -959,6 +959,14 @@ async fn handle_key(app: &mut TuiApp, key: KeyEvent) -> bool {
                 app.enter_detail_search();
                 return false;
             }
+            KeyCode::Char('l') if app.is_connected() => {
+                if app.active_kind == rl_core::ResourceKind::Service {
+                    app.start_logs_for_service_selection().await;
+                } else {
+                    app.start_logs_for_selection().await;
+                }
+                return false;
+            }
             _ => {}
         }
     }
@@ -1016,9 +1024,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyEvent) -> bool {
         {
             app.detail_pan_or_focus_left();
         }
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('L')
-            if app.is_connected() && app.detail_panel_visible() =>
-        {
+        KeyCode::Right | KeyCode::Char('l') if app.is_connected() && app.detail_panel_visible() => {
             app.detail_pan_right();
         }
         // Unambiguous pan keys (useful over SSH when arrows are remapped).

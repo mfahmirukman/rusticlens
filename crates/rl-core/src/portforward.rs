@@ -228,7 +228,22 @@ fn detected_terminal_attempts<'a>(
 /// env fingerprints; override with `RUSTICLENS_TERMINAL=<binary>`), running the
 /// command through the user's `$SHELL`. Falls back to trying several common
 /// emulators and argument styles.
+/// True when spawning a GUI terminal emulator can plausibly work. Over SSH (no
+/// X forwarding) it cannot, and local terminals are only reachable with a display.
+pub fn external_terminal_available() -> bool {
+    let has_display =
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let over_ssh =
+        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    has_display && !over_ssh
+}
+
 fn spawn_in_external_terminal(kubectl_args: &[String]) -> Result<std::process::Child> {
+    if !external_terminal_available() {
+        return Err(crate::error::Error::Message(
+            "no display for an external terminal (SSH?)".into(),
+        ));
+    }
     let kubectl = "kubectl";
     let joined = std::iter::once(kubectl)
         .chain(kubectl_args.iter().map(String::as_str))

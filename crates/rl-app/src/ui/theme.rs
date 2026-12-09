@@ -92,6 +92,33 @@ impl Theme {
         egui::FontId::proportional(10.5)
     }
 
+    /// Install the bundled UI (Inter) and mono (JetBrains Mono) fonts.
+    ///
+    /// Must be called once at startup: rebuilding the font atlas every frame is
+    /// expensive, so this is deliberately separate from [`Theme::apply`].
+    pub fn install_fonts(ctx: &Context) {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "inter".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                "../../assets/Inter.ttf"
+            ))),
+        );
+        fonts.font_data.insert(
+            "jbmono".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                "../../assets/JetBrainsMono.ttf"
+            ))),
+        );
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, "inter".to_owned());
+        }
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            family.insert(0, "jbmono".to_owned());
+        }
+        ctx.set_fonts(fonts);
+    }
+
     pub fn apply(ctx: &Context) {
         Self::apply_mode(ctx, ThemeMode::from_settings());
     }

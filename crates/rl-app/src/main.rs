@@ -43,6 +43,7 @@ fn main() -> eframe::Result<()> {
         "rusticlens",
         native_options,
         Box::new(|cc| {
+            Theme::install_fonts(&cc.egui_ctx);
             Theme::apply(&cc.egui_ctx);
             Ok(Box::new(app::RusticlensApp::new(backend)))
         }),

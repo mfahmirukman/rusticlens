@@ -1759,110 +1759,112 @@ impl eframe::App for RusticlensApp {
                 });
             });
 
-        // Bottom panel: streaming logs
-        const BOTTOM_PANEL_ID: &str = "bottom_panel";
-        let max_bottom_h = (ctx.screen_rect().height() * 0.85).max(120.0);
-        if !self.bottom_height_user_set {
-            self.bottom_height = (ctx.screen_rect().height() * 0.5).clamp(100.0, max_bottom_h);
-        }
-        let panel_id = egui::Id::new(BOTTOM_PANEL_ID);
-        let resize_id = panel_id.with("__resize");
+        // Bottom panel: streaming logs. Hidden until a pod log tab exists.
+        if !self.log_tabs.tabs().is_empty() {
+            const BOTTOM_PANEL_ID: &str = "bottom_panel";
+            let max_bottom_h = (ctx.screen_rect().height() * 0.85).max(120.0);
+            if !self.bottom_height_user_set {
+                self.bottom_height = (ctx.screen_rect().height() * 0.5).clamp(100.0, max_bottom_h);
+            }
+            let panel_id = egui::Id::new(BOTTOM_PANEL_ID);
+            let resize_id = panel_id.with("__resize");
 
-        self.bottom_height = self.bottom_height.clamp(100.0, max_bottom_h);
-        self.apply_bottom_panel_resize(ctx, resize_id, max_bottom_h);
-        set_bottom_panel_persisted_height(ctx, panel_id, self.bottom_height);
+            self.bottom_height = self.bottom_height.clamp(100.0, max_bottom_h);
+            self.apply_bottom_panel_resize(ctx, resize_id, max_bottom_h);
+            set_bottom_panel_persisted_height(ctx, panel_id, self.bottom_height);
 
-        egui::TopBottomPanel::bottom(BOTTOM_PANEL_ID)
-            .resizable(true)
-            .default_height(self.bottom_height)
-            .height_range(100.0..=max_bottom_h)
-            .show_separator_line(true)
-            .frame(
-                egui::Frame::new()
-                    .fill(Theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Logs").color(Theme::ACCENT).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Refresh").clicked() {
-                            self.send_exclusive(BackendCommand::RefreshWatch);
+            egui::TopBottomPanel::bottom(BOTTOM_PANEL_ID)
+                .resizable(true)
+                .default_height(self.bottom_height)
+                .height_range(100.0..=max_bottom_h)
+                .show_separator_line(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(Theme::PANEL)
+                        .inner_margin(egui::Margin::symmetric(6, 4)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Logs").color(Theme::ACCENT).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Refresh").clicked() {
+                                self.send_exclusive(BackendCommand::RefreshWatch);
+                            }
+                            if ui.small_button("Ctrl+K").clicked() {
+                                self.palette_open = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+
+                    let body_height = ui.available_height().max(0.0);
+                    ui.allocate_ui(egui::vec2(ui.available_width(), body_height), |ui| {
+                        ui.set_min_height(body_height);
+                        ui.set_max_height(body_height);
+
+                        let active_id = self.log_tabs.active_id();
+                        let bar_action =
+                            show_tab_bar(ui, self.log_tabs.tabs(), active_id, &self.active_context);
+                        if let Some(id) = bar_action.select_tab {
+                            self.log_tabs.set_active(id);
+                            self.resume_log_tab_stream(id);
                         }
-                        if ui.small_button("Ctrl+K").clicked() {
-                            self.palette_open = true;
+                        if let Some(id) = bar_action.close_tab {
+                            self.close_log_tab(id);
+                        }
+
+                        let content_action = if let Some(id) = self.log_tabs.active_id() {
+                            if let Some(tab) = self.log_tabs.tab_mut(id) {
+                                show_tab_content(ui, &mut self.log_panel, Some(tab))
+                            } else {
+                                show_tab_content(ui, &mut self.log_panel, None)
+                            }
+                        } else {
+                            show_tab_content(ui, &mut self.log_panel, None)
+                        };
+                        if let Some((tab_id, container)) = content_action.container {
+                            let matches_cluster = self
+                                .log_tabs
+                                .tab_mut(tab_id)
+                                .is_some_and(|t| t.context == self.active_context);
+                            if matches_cluster {
+                                if let Some(tab) = self.log_tabs.tab_mut(tab_id) {
+                                    tab.container = Some(container.clone());
+                                }
+                                self.log_tabs.clear_lines(tab_id);
+                                if let Some(tab) = self.log_tabs.tab_mut(tab_id) {
+                                    let pod_name = tab.pod_name.clone();
+                                    self.backend.send(BackendCommand::StartLogs {
+                                        tab_id,
+                                        pod_name,
+                                        container: Some(container),
+                                    });
+                                }
+                            }
+                        } else if content_action.restart_stream {
+                            self.restart_active_log_stream(true);
+                        } else if let Some(tab_id) = content_action.load_older {
+                            self.fetch_older_logs(tab_id);
+                        } else if content_action.export_logs {
+                            if let Some(tab) = self.log_tabs.active_tab() {
+                                let count = tab.line_count();
+                                ctx.copy_text(tab.lines().join("\n"));
+                                self.status_message =
+                                    format!("Copied {count} log line(s) to clipboard.");
+                            }
+                        } else if let Some(msg) = content_action.status_message {
+                            self.status_message = msg;
+                        }
+
+                        if let Some(err) = &self.error_message {
+                            ui.colored_label(Theme::ERROR, err);
                         }
                     });
                 });
-                ui.separator();
 
-                let body_height = ui.available_height().max(0.0);
-                ui.allocate_ui(egui::vec2(ui.available_width(), body_height), |ui| {
-                    ui.set_min_height(body_height);
-                    ui.set_max_height(body_height);
-
-                    let active_id = self.log_tabs.active_id();
-                    let bar_action =
-                        show_tab_bar(ui, self.log_tabs.tabs(), active_id, &self.active_context);
-                    if let Some(id) = bar_action.select_tab {
-                        self.log_tabs.set_active(id);
-                        self.resume_log_tab_stream(id);
-                    }
-                    if let Some(id) = bar_action.close_tab {
-                        self.close_log_tab(id);
-                    }
-
-                    let content_action = if let Some(id) = self.log_tabs.active_id() {
-                        if let Some(tab) = self.log_tabs.tab_mut(id) {
-                            show_tab_content(ui, &mut self.log_panel, Some(tab))
-                        } else {
-                            show_tab_content(ui, &mut self.log_panel, None)
-                        }
-                    } else {
-                        show_tab_content(ui, &mut self.log_panel, None)
-                    };
-                    if let Some((tab_id, container)) = content_action.container {
-                        let matches_cluster = self
-                            .log_tabs
-                            .tab_mut(tab_id)
-                            .is_some_and(|t| t.context == self.active_context);
-                        if matches_cluster {
-                            if let Some(tab) = self.log_tabs.tab_mut(tab_id) {
-                                tab.container = Some(container.clone());
-                            }
-                            self.log_tabs.clear_lines(tab_id);
-                            if let Some(tab) = self.log_tabs.tab_mut(tab_id) {
-                                let pod_name = tab.pod_name.clone();
-                                self.backend.send(BackendCommand::StartLogs {
-                                    tab_id,
-                                    pod_name,
-                                    container: Some(container),
-                                });
-                            }
-                        }
-                    } else if content_action.restart_stream {
-                        self.restart_active_log_stream(true);
-                    } else if let Some(tab_id) = content_action.load_older {
-                        self.fetch_older_logs(tab_id);
-                    } else if content_action.export_logs {
-                        if let Some(tab) = self.log_tabs.active_tab() {
-                            let count = tab.line_count();
-                            ctx.copy_text(tab.lines().join("\n"));
-                            self.status_message =
-                                format!("Copied {count} log line(s) to clipboard.");
-                        }
-                    } else if let Some(msg) = content_action.status_message {
-                        self.status_message = msg;
-                    }
-
-                    if let Some(err) = &self.error_message {
-                        ui.colored_label(Theme::ERROR, err);
-                    }
-                });
-            });
-
-        self.apply_bottom_panel_resize(ctx, resize_id, max_bottom_h);
-        set_bottom_panel_persisted_height(ctx, panel_id, self.bottom_height);
+            self.apply_bottom_panel_resize(ctx, resize_id, max_bottom_h);
+            set_bottom_panel_persisted_height(ctx, panel_id, self.bottom_height);
+        }
 
         let show_detail = self.detail_panel_visible
             && self.table.selected.is_some()

@@ -738,15 +738,9 @@ impl RusticlensApp {
     }
 
     fn sync_pinned_contexts(&mut self, active: &str) {
-        self.pinned_contexts
-            .retain(|ctx| self.contexts.iter().any(|c| c == ctx));
-        if !self.pinned_contexts.iter().any(|c| c == active) {
-            self.pinned_contexts.insert(0, active.to_string());
+        if reconcile_pinned(&mut self.pinned_contexts, &self.contexts, active) {
+            self.persist_pinned_contexts();
         }
-        if self.pinned_contexts.is_empty() {
-            self.pinned_contexts.push(active.to_string());
-        }
-        self.persist_pinned_contexts();
     }
 
     fn ensure_cluster_tab(&mut self, context: &str) {
@@ -2073,14 +2067,17 @@ impl eframe::App for RusticlensApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Always flush the rail state on exit as well: an earlier write can lose
+        // a race with another settings writer.
+        let mut settings = rl_core::load_settings();
+        settings.pinned_contexts = self.pinned_contexts.clone();
         if let Some(rect) = self.last_window_rect {
-            let mut settings = rl_core::load_settings();
             settings.window_width = Some(rect.width());
             settings.window_height = Some(rect.height());
             settings.window_x = Some(rect.min.x);
             settings.window_y = Some(rect.min.y);
-            let _ = rl_core::save_settings(&settings);
         }
+        let _ = rl_core::save_settings(&settings);
         self.persist_settings();
         self.persist_detail_panel_width();
         for pf in self.port_forwards.drain(..) {
@@ -2096,6 +2093,29 @@ impl eframe::App for RusticlensApp {
 
 /// egui's TopBottomPanel persists `inner_response.response.rect` (content bounds), which is
 /// often shorter than the resized panel. Overwrite with the user-chosen height each frame.
+/// Keep the rail pins in sync with the cluster list known to the app.
+///
+/// Returns `true` when `pinned` changed. Never prunes against an empty list:
+/// `list_contexts` falls back to an empty `Vec` on error, and pruning then
+/// would silently drop every pin the user set.
+fn reconcile_pinned(pinned: &mut Vec<String>, contexts: &[String], active: &str) -> bool {
+    let before = pinned.clone();
+    let mut deduped: Vec<String> = Vec::with_capacity(pinned.len());
+    for ctx in pinned.iter() {
+        if !deduped.contains(ctx) {
+            deduped.push(ctx.clone());
+        }
+    }
+    *pinned = deduped;
+    if !contexts.is_empty() {
+        pinned.retain(|ctx| contexts.iter().any(|c| c == ctx));
+    }
+    if !pinned.iter().any(|c| c == active) {
+        pinned.insert(0, active.to_string());
+    }
+    *pinned != before
+}
+
 fn set_bottom_panel_persisted_height(ctx: &egui::Context, panel_id: egui::Id, height: f32) {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, height));
     ctx.data_mut(|d| {
@@ -2109,4 +2129,32 @@ fn short_context_label(context: &str) -> &str {
 
 fn parse_desired_replicas(ready: &str) -> Option<u32> {
     ready.split('/').nth(1)?.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_keeps_pins_when_context_list_is_empty() {
+        let mut pinned = vec!["a".to_string(), "b".to_string()];
+        assert!(!reconcile_pinned(&mut pinned, &[], "b"));
+        assert_eq!(pinned, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn reconcile_prunes_stale_and_dedupes() {
+        let contexts = vec!["a".to_string(), "b".to_string()];
+        let mut pinned = vec!["gone".to_string(), "a".to_string(), "a".to_string()];
+        assert!(reconcile_pinned(&mut pinned, &contexts, "b"));
+        assert_eq!(pinned, vec!["b".to_string(), "a".to_string()]);
+    }
+
+    #[test]
+    fn reconcile_promotes_active_pin() {
+        let contexts = vec!["a".to_string(), "b".to_string()];
+        let mut pinned = vec!["a".to_string()];
+        assert!(reconcile_pinned(&mut pinned, &contexts, "b"));
+        assert_eq!(pinned, vec!["b".to_string(), "a".to_string()]);
+    }
 }

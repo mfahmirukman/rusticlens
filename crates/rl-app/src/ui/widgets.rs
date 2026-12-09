@@ -131,6 +131,9 @@ pub fn searchable_combo(
     egui::ComboBox::from_id_salt(id_salt)
         .selected_text(egui::RichText::new(selected).size(12.0))
         .width(width)
+        // Default is CloseOnClick, which closes the popup as soon as the search
+        // field is clicked. Keep it open on inside clicks and close on pick.
+        .close_behavior(egui::containers::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             let search = ui.add(
                 egui::TextEdit::singleline(&mut query)
@@ -155,6 +158,14 @@ pub fn searchable_combo(
                 });
         });
 
+    if picked.is_some() {
+        ui.memory_mut(|mem| mem.close_popup());
+    }
+    let still_open = egui::ComboBox::is_open(ui.ctx(), button_id);
+    if !still_open {
+        // Next open starts from a clean search.
+        query.clear();
+    }
     ui.data_mut(|d| {
         d.insert_temp(search_id, query);
         d.insert_temp(was_open_id, open);

@@ -6,7 +6,12 @@ pub(super) fn draw_detail(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     let border_style = if app.focus == FocusPane::Detail {
         Style::default().fg(c.accent)
     } else {
-        Style::default()
+        Style::default().fg(c.muted)
+    };
+    let focused_marker = if app.focus == FocusPane::Detail {
+        "▸ "
+    } else {
+        ""
     };
 
     let tab_line = format!(
@@ -79,12 +84,12 @@ pub(super) fn draw_detail(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     let approx_max_x = max_line_chars.saturating_sub(approx_width);
     let title = if approx_max_x > 0 {
         format!(
-            " Detail · pan {}/{} (./← →/.) ",
+            " {focused_marker}Detail · pan {}/{} (./← →/.) ",
             app.detail_scroll_x.min(approx_max_x),
             approx_max_x
         )
     } else {
-        " Detail ".to_string()
+        format!(" {focused_marker}Detail ")
     };
 
     let body_block = Block::default()

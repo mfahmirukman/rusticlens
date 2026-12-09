@@ -23,10 +23,11 @@ pub(super) fn draw_table(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
         title = format!("{title} {marker} /{filter}");
     }
 
-    let border_style = if app.focus == FocusPane::Table {
+    let focused = app.focus == FocusPane::Table;
+    let border_style = if focused {
         Style::default().fg(c.accent)
     } else {
-        Style::default()
+        Style::default().fg(c.muted)
     };
 
     let indices = app.filtered_row_indices();
@@ -38,7 +39,11 @@ pub(super) fn draw_table(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!(" {title}{count_suffix} "))
+        .title(if focused {
+            format!(" ▸ {title}{count_suffix} ")
+        } else {
+            format!(" {title}{count_suffix} ")
+        })
         .border_style(border_style);
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -121,6 +121,9 @@ pub(super) fn draw_main_panels(frame: &mut Frame, area: Rect, app: &mut TuiApp) 
     const COMPACT_MIN_WIDTH: u16 = 110;
     let compact = area.width < COMPACT_MIN_WIDTH;
     if show_detail && compact {
+        // The detail panel is the only visible pane here, so it must own focus;
+        // otherwise arrows would move a table that is not on screen.
+        app.focus = FocusPane::Detail;
         app.table_layout = None;
         draw_detail(frame, area, app);
         return;
@@ -191,7 +194,7 @@ fn draw_sidebar_compact(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let focus_style = if app.focus == FocusPane::Sidebar {
         Style::default().fg(ACCENT)
     } else {
-        Style::default()
+        Style::default().fg(MUTED)
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -283,21 +286,27 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &TuiApp) {
         FocusPane::Detail => "detail",
     };
 
-    let mut text = if app.overlay_open() {
-        help.to_string()
-    } else if matches!(app.connection, ConnectionState::Connected) {
-        format!("{help} | focus: {focus}")
-    } else {
-        help.to_string()
-    };
+    let connected = matches!(app.connection, ConnectionState::Connected);
+    let mut spans: Vec<Span> = Vec::new();
+    if connected && !app.overlay_open() {
+        // Front-loaded so narrow terminals never truncate the focus indicator.
+        spans.push(Span::styled("▸ ", Style::default().fg(c.accent)));
+        spans.push(Span::styled(
+            focus,
+            Style::default().fg(c.accent).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" │ ", Style::default().fg(c.muted)));
+    }
+    let mut text = help.to_string();
     if !app.port_forward_entries.is_empty() {
         text.push_str(&format!(" | PF:{}", app.port_forward_entries.len()));
     }
     if !app.notifications.is_empty() {
         text.push_str(&format!(" | [!{}]", app.notifications.len()));
     }
+    spans.push(Span::styled(text, Style::default().fg(c.muted)));
 
-    let footer = Paragraph::new(text).style(Style::default().fg(c.muted));
+    let footer = Paragraph::new(Line::from(spans));
     frame.render_widget(footer, area);
 }
 fn draw_sidebar(frame: &mut Frame, area: Rect, app: &TuiApp) {
@@ -383,11 +392,15 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &TuiApp) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Navigation ")
+        .title(if app.focus == FocusPane::Sidebar {
+            " ▸ Navigation "
+        } else {
+            " Navigation "
+        })
         .border_style(if app.focus == FocusPane::Sidebar {
             Style::default().fg(ACCENT)
         } else {
-            Style::default()
+            Style::default().fg(MUTED)
         });
 
     let paragraph = Paragraph::new(lines).block(block);

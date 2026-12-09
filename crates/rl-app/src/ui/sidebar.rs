@@ -199,14 +199,15 @@ fn group(ui: &mut Ui, state: &mut SidebarState, icon: Icon, label: &str, group: 
     };
 
     if matches!(group, SidebarGroup::Workloads)
-        && widgets::nav_row(ui, "Overview", state.show_overview, true).clicked()
+        && widgets::nav_row_icon(ui, Icon::Overview, "Overview", state.show_overview, true)
+            .clicked()
     {
         state.show_overview = true;
     }
 
     for kind in kinds {
         let active = !state.show_overview && state.selected_kind == *kind;
-        if widgets::nav_row(ui, kind.label(), active, true).clicked() {
+        if widgets::nav_row_icon(ui, kind_icon(*kind), kind.label(), active, true).clicked() {
             state.show_overview = false;
             state.selected_kind = *kind;
         }
@@ -218,6 +219,26 @@ fn group(ui: &mut Ui, state: &mut SidebarState, icon: Icon, label: &str, group: 
                 .size(11.0)
                 .color(Theme::TEXT_MUTED),
         );
+    }
+}
+
+fn kind_icon(kind: ResourceKind) -> Icon {
+    match kind {
+        ResourceKind::Pod => Icon::Pod,
+        ResourceKind::ConfigMap => Icon::Config,
+        ResourceKind::Secret => Icon::Lock,
+        ResourceKind::Service | ResourceKind::NetworkPolicy => Icon::Network,
+        ResourceKind::Ingress => Icon::Ingress,
+        ResourceKind::PersistentVolumeClaim | ResourceKind::StorageClass => Icon::Storage,
+        ResourceKind::Role
+        | ResourceKind::RoleBinding
+        | ResourceKind::ClusterRole
+        | ResourceKind::ClusterRoleBinding => Icon::Access,
+        ResourceKind::Namespace => Icon::Namespace,
+        ResourceKind::Node => Icon::Node,
+        ResourceKind::HelmRelease => Icon::Helm,
+        ResourceKind::Crd => Icon::Crds,
+        _ => Icon::Workloads,
     }
 }
 

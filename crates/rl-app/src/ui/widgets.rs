@@ -104,6 +104,27 @@ pub fn group_header(ui: &mut Ui, icon: Icon, label: &str, open: bool) -> bool {
 
 /// Full-width navigation row with hover fill and accent bar when selected.
 pub fn nav_row(ui: &mut Ui, label: &str, selected: bool, indent: bool) -> Response {
+    nav_row_impl(ui, None, label, selected, indent)
+}
+
+/// Like [`nav_row`] but with a leading resource icon.
+pub fn nav_row_icon(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    indent: bool,
+) -> Response {
+    nav_row_impl(ui, Some(icon), label, selected, indent)
+}
+
+fn nav_row_impl(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    selected: bool,
+    indent: bool,
+) -> Response {
     let height = 26.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     if selected {
@@ -134,9 +155,19 @@ pub fn nav_row(ui: &mut Ui, label: &str, selected: bool, indent: bool) -> Respon
     } else {
         Theme::TEXT_MUTED
     };
-    let x = rect.left() + if indent { 22.0 } else { 12.0 };
+    let left = rect.left() + if indent { 12.0 } else { 8.0 };
+    let text_x = if let Some(icon) = icon {
+        icon.paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(left + 8.0, rect.center().y), vec2(14.0, 14.0)),
+            color,
+        );
+        left + 22.0
+    } else {
+        left + if indent { 10.0 } else { 4.0 }
+    };
     ui.painter().text(
-        pos2(x, rect.center().y),
+        pos2(text_x, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         Theme::font_row(),

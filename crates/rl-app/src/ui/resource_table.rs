@@ -948,15 +948,23 @@ pub fn show_overview(
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new("Cluster Overview")
-            .size(20.0)
+            .size(18.0)
             .strong()
             .color(Theme::TEXT),
     );
     ui.add_space(8.0);
-    ui.label(format!("Context: {context}"));
-    ui.label(format!(
-        "Namespace: {namespace} (workload counts below are namespace-scoped)"
-    ));
+    ui.label(
+        egui::RichText::new(format!("Context: {context}"))
+            .size(12.0)
+            .color(Theme::TEXT_MUTED),
+    );
+    ui.label(
+        egui::RichText::new(format!(
+            "Namespace: {namespace} (workload counts below are namespace-scoped)"
+        ))
+        .size(12.0)
+        .color(Theme::TEXT_MUTED),
+    );
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         stat_card(ui, "Pods (ns)", pod_rows.len());
@@ -974,7 +982,7 @@ pub fn show_overview(
         ui.add_space(16.0);
         ui.label(
             egui::RichText::new("Cluster-wide")
-                .size(16.0)
+                .size(14.0)
                 .strong()
                 .color(Theme::TEXT),
         );
@@ -1040,9 +1048,17 @@ fn stat_card(ui: &mut Ui, label: &str, value: usize) {
     egui::Frame::new()
         .fill(Theme::PANEL_ELEVATED)
         .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER))
-        .inner_margin(12.0)
+        .corner_radius(egui::CornerRadius::same(Theme::RADIUS_M))
+        .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).small().color(Theme::TEXT_MUTED));
+            ui.set_min_width(96.0);
+            ui.label(
+                egui::RichText::new(label.to_uppercase())
+                    .size(10.0)
+                    .strong()
+                    .color(Theme::TEXT_MUTED),
+            );
+            ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(value.to_string())
                     .size(22.0)

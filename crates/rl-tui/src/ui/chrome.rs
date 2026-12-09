@@ -115,14 +115,25 @@ pub(super) fn draw_center_message(
 pub(super) fn draw_main_panels(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     let show_detail = app.detail_panel_visible();
 
-    // Phones / narrow terminals (Termux over SSH, split panes): a three-column
-    // split leaves ~30 cols per pane and truncates everything. Give the detail
-    // panel the full width instead; Esc returns to the table.
     const COMPACT_MIN_WIDTH: u16 = 110;
     let compact = area.width < COMPACT_MIN_WIDTH;
+
+    // Zoom: the focused pane owns the whole window. On by default for narrow
+    // terminals (phones, split panes), toggled with `z` elsewhere.
+    if app.zoomed.unwrap_or(compact) {
+        app.detail_layout = None;
+        app.table_layout = None;
+        match app.focus {
+            FocusPane::Sidebar => draw_sidebar(frame, area, app),
+            FocusPane::Detail if show_detail => draw_detail(frame, area, app),
+            _ => draw_table(frame, area, app),
+        }
+        return;
+    }
+
+    // Zoom overridden off on a narrow terminal: still give detail the full width
+    // rather than squeezing it into a ~30-col third column.
     if show_detail && compact {
-        // The detail panel is the only visible pane here, so it must own focus;
-        // otherwise arrows would move a table that is not on screen.
         app.focus = FocusPane::Detail;
         app.table_layout = None;
         draw_detail(frame, area, app);
@@ -295,6 +306,9 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &TuiApp) {
             focus,
             Style::default().fg(c.accent).add_modifier(Modifier::BOLD),
         ));
+        if app.zoomed.unwrap_or(app.last_width < 110) {
+            spans.push(Span::styled(" ⤢", Style::default().fg(c.accent)));
+        }
         spans.push(Span::styled(" │ ", Style::default().fg(c.muted)));
     }
     let mut text = help.to_string();

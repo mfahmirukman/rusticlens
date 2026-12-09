@@ -970,6 +970,10 @@ async fn handle_key(app: &mut TuiApp, key: KeyEvent) -> bool {
         KeyCode::Char(',') => app.open_settings(),
         KeyCode::Char('t') if app.is_connected() => app.toggle_theme(),
         KeyCode::Char('o') if app.is_connected() => app.toggle_overview().await,
+        KeyCode::Char('z') if app.is_connected() => {
+            let effective = app.zoomed.unwrap_or(app.last_width < 110);
+            app.zoomed = Some(!effective);
+        }
         KeyCode::Char('[') if app.is_connected() => app.cycle_cluster_tab(-1).await,
         KeyCode::Char(']') if app.is_connected() => app.cycle_cluster_tab(1).await,
         KeyCode::Char('m') if app.is_connected() => app.open_action_menu(),

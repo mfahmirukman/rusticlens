@@ -371,6 +371,10 @@ pub struct TuiApp {
     pub sidebar_index: usize,
     pub focus: FocusPane,
     pub view_mode: ViewMode,
+    /// `None` = auto (zoom focused pane on narrow terminals), `Some` = explicit.
+    pub zoomed: Option<bool>,
+    /// Last terminal width, used to resolve the zoom default from key handlers.
+    pub last_width: u16,
     pub rows: Vec<ResourceRow>,
     /// (kind, store revision) last rendered from watches. Skips cloning unchanged
     /// rows and forces a full replace when any column changes.

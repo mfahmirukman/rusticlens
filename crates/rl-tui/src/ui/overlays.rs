@@ -353,7 +353,7 @@ Ops: m actions · Ctrl+d delete · s scale · R restart · a apply · E edit
 Shell/PF: e exec (this terminal) · p port-forward · P list PF
 Favorites: f toggle · F jump · o overview
 Clusters: [ ] cycle tabs · Ctrl+t add · Ctrl+w close
-UI: t theme · , settings · ? help · q quit (Ctrl+C quits outside logs)";
+UI: t theme · z zoom focused pane · , settings · ? help · q quit (Ctrl+C quits outside logs)";
     draw_simple_popup(frame, area, " Help ", body, "Esc/Enter close", app);
 }
 

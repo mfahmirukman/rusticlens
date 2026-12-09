@@ -19,6 +19,7 @@ pub(super) fn colors(app: &TuiApp) -> ThemeColors {
 }
 pub fn draw(frame: &mut Frame, app: &mut TuiApp) {
     let area = frame.area();
+    app.last_width = area.width;
     // Wipe the whole frame first so shrinks / view switches cannot leave ghost panels.
     frame.render_widget(Clear, area);
 

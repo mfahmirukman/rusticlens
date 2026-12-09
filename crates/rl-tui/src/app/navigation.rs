@@ -87,6 +87,9 @@ impl TuiApp {
         let kinds: &[ResourceKind] = crate::ui::sidebar_kinds();
         if let Some(kind) = kinds.get(self.sidebar_index) {
             self.set_kind(*kind).await;
+            // Move on to the resource list; in zoom mode the sidebar is the only
+            // visible pane, so staying here would hide the kind just chosen.
+            self.focus = FocusPane::Table;
         }
     }
 

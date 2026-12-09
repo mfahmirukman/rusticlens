@@ -24,6 +24,8 @@ impl TuiApp {
             sidebar_index: 0,
             focus: FocusPane::Table,
             view_mode: ViewMode::Browser,
+            zoomed: None,
+            last_width: 0,
             rows: Vec::new(),
             last_snapshot: None,
             selected: 0,

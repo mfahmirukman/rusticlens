@@ -13,7 +13,7 @@ use crate::ui::service_menu::show_service_context_menu;
 use crate::ui::statefulset_menu::show_statefulset_context_menu;
 use crate::ui::theme::Theme;
 
-const ROW_HEIGHT: f32 = 30.0;
+const ROW_HEIGHT: f32 = 28.0;
 
 pub struct TableState {
     pub selected: Option<RowKey>,
@@ -302,7 +302,7 @@ pub fn show_cronjob_jobs(ui: &mut Ui, cronjob_name: &str, job_rows: &[ResourceRo
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(80.0))
-        .header(30.0, |mut header| {
+        .header(28.0, |mut header| {
             header.col(|ui| header_cell(ui, "Name"));
             header.col(|ui| header_cell(ui, "Namespace"));
             header.col(|ui| header_cell(ui, "Completions"));
@@ -349,7 +349,7 @@ fn show_service_table(
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(36.0))
-        .header(30.0, |mut header| {
+        .header(28.0, |mut header| {
             header.col(|ui| header_cell(ui, ""));
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
@@ -428,7 +428,7 @@ fn show_deployment_table(
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(36.0))
-        .header(30.0, |mut header| {
+        .header(28.0, |mut header| {
             header.col(|ui| header_cell(ui, ""));
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
@@ -503,7 +503,7 @@ fn show_cronjob_table(
         .column(Column::auto().at_least(90.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(36.0))
-        .header(30.0, |mut header| {
+        .header(28.0, |mut header| {
             header.col(|ui| header_cell(ui, ""));
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
@@ -586,7 +586,7 @@ fn show_pod_table(
         .column(Column::auto().at_least(90.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(80.0))
-        .header(30.0, |mut header| {
+        .header(28.0, |mut header| {
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
             header.col(|ui| sortable_header(ui, "Containers", SortColumn::Ready, &mut sort));
@@ -689,7 +689,7 @@ fn show_default_table(
         builder = builder.column(Column::auto().at_least(*width));
     }
     builder
-        .header(30.0, |mut header| {
+        .header(28.0, |mut header| {
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
             header.col(|ui| {
@@ -819,7 +819,7 @@ fn header_cell(ui: &mut Ui, text: &str) {
             egui::RichText::new(text)
                 .size(11.0)
                 .strong()
-                .color(Theme::TEXT_MUTED),
+                .color(Theme::TEXT_BRIGHT),
         );
     }
 }
@@ -838,7 +838,7 @@ fn sortable_header(ui: &mut Ui, text: &str, column: SortColumn, sort: &mut SortS
     let label = egui::RichText::new(format!("{text}{suffix}"))
         .size(11.0)
         .strong()
-        .color(Theme::TEXT_MUTED);
+        .color(Theme::TEXT_BRIGHT);
     let resp = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
     if resp.clicked() {
         sort.toggle(column);
@@ -1025,7 +1025,7 @@ pub fn show_overview(
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(90.0))
-                .header(30.0, |mut header| {
+                .header(28.0, |mut header| {
                     header.col(|ui| header_cell(ui, "Node"));
                     header.col(|ui| header_cell(ui, "Ready"));
                     header.col(|ui| header_cell(ui, "Pods"));

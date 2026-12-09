@@ -1420,7 +1420,7 @@ impl eframe::App for RusticlensApp {
         egui::TopBottomPanel::top("cluster_tabs")
             .frame(
                 egui::Frame::new()
-                    .fill(Theme::PANEL)
+                    .fill(Theme::HOTBAR)
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ctx, |ui| {
@@ -1540,7 +1540,7 @@ impl eframe::App for RusticlensApp {
         egui::SidePanel::left("icon_rail")
             .exact_width(icon_rail::rail_width())
             .resizable(false)
-            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::BG))
+            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::HOTBAR))
             .show(ctx, |ui| {
                 let pinned = self.pinned_contexts.clone();
                 let active = self.active_context.clone();
@@ -1563,7 +1563,7 @@ impl eframe::App for RusticlensApp {
         // Navigation sidebar
         egui::SidePanel::left("sidebar")
             .default_width(210.0)
-            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::PANEL))
+            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::SIDEBAR))
             .show(ctx, |ui| {
                 let context = self.active_context.clone();
                 let favorites = self.favorites.clone();
@@ -1606,6 +1606,61 @@ impl eframe::App for RusticlensApp {
             self.backend.send(BackendCommand::RefreshList);
             self.persist_settings();
         }
+
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(24.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(Theme::PANEL_ELEVATED)
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (label, color) = if self.connected {
+                        ("Connected", Theme::SUCCESS)
+                    } else if self.connecting {
+                        ("Connecting", Theme::WARNING)
+                    } else {
+                        ("Disconnected", Theme::ERROR)
+                    };
+                    ui.label(egui::RichText::new("\u{25cf}").size(9.0).color(color));
+                    ui.label(
+                        egui::RichText::new(label)
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(&self.active_namespace)
+                            .size(11.0)
+                            .color(Theme::TEXT),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("{} items", self.row_count))
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "rusticlens {}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                        );
+                        if !self.status_message.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(&self.status_message)
+                                    .size(11.0)
+                                    .color(Theme::TEXT_MUTED),
+                            );
+                        }
+                    });
+                });
+            });
 
         // Bottom panel: streaming logs
         const BOTTOM_PANEL_ID: &str = "bottom_panel";
@@ -1769,7 +1824,7 @@ impl eframe::App for RusticlensApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).fill(Theme::BG))
+            .frame(egui::Frame::central_panel(&ctx.style()).fill(Theme::PANEL))
             .show(ctx, |ui| {
                 if self.connecting && !self.connected {
                     ui.centered_and_justified(|ui| {

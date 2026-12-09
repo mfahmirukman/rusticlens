@@ -34,33 +34,45 @@ impl ThemeMode {
 pub struct Theme;
 
 impl Theme {
-    pub const BG: Color32 = Color32::from_rgb(26, 29, 33);
-    pub const PANEL: Color32 = Color32::from_rgb(30, 34, 39);
-    pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(37, 42, 48);
-    pub const BORDER: Color32 = Color32::from_rgb(55, 60, 68);
-    pub const TEXT: Color32 = Color32::from_rgb(220, 224, 230);
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(140, 147, 158);
-    pub const ACCENT: Color32 = Color32::from_rgb(0, 191, 165);
-    pub const ACCENT_DIM: Color32 = Color32::from_rgb(0, 140, 122);
-    pub const LINK: Color32 = Color32::from_rgb(93, 173, 226);
-    pub const SUCCESS: Color32 = Color32::from_rgb(76, 175, 80);
-    pub const WARNING: Color32 = Color32::from_rgb(255, 193, 7);
-    pub const ERROR: Color32 = Color32::from_rgb(244, 67, 54);
-    pub const ROW_SELECTED: Color32 = Color32::from_rgba_premultiplied(0, 191, 165, 40);
-    pub const ACCENT_ACTIVE_BG: Color32 = Color32::from_rgb(28, 52, 58);
-    pub const LOG_BG: Color32 = Color32::from_rgb(12, 14, 16);
-    pub const SEARCH_HIGHLIGHT: Color32 = Color32::from_rgb(80, 70, 20);
-    pub const SEARCH_CURRENT: Color32 = Color32::from_rgb(120, 90, 20);
+    // Palette mirrors the Lens/Freelens dark theme tokens so the app reads as a
+    // Lens-family IDE: dark canvas, lighter sidebar, teal brand accent.
+    pub const BG: Color32 = Color32::from_rgb(0x1e, 0x21, 0x24);
+    pub const PANEL: Color32 = Color32::from_rgb(0x26, 0x2b, 0x2f);
+    pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(0x2e, 0x31, 0x36);
+    pub const SIDEBAR: Color32 = Color32::from_rgb(0x36, 0x39, 0x3e);
+    pub const SIDEBAR_LOGO: Color32 = Color32::from_rgb(0x41, 0x44, 0x48);
+    pub const SIDEBAR_ACTIVE: Color32 = Color32::from_rgb(0x2b, 0x2f, 0x34);
+    pub const HOTBAR: Color32 = Color32::from_rgb(0x25, 0x27, 0x29);
+    pub const BORDER: Color32 = Color32::from_rgb(0x37, 0x3a, 0x3e);
+    pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x4c, 0x50, 0x53);
+    pub const TEXT: Color32 = Color32::from_rgb(0xdc, 0xdd, 0xe0);
+    pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8e, 0x92, 0x97);
+    pub const ACCENT: Color32 = Color32::from_rgb(0x00, 0xa7, 0xa0);
+    pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x00, 0x84, 0x7e);
+    pub const LINK: Color32 = Color32::from_rgb(0x3d, 0x90, 0xce);
+    pub const SUCCESS: Color32 = Color32::from_rgb(0x4c, 0xaf, 0x50);
+    pub const WARNING: Color32 = Color32::from_rgb(0xff, 0x98, 0x00);
+    pub const ERROR: Color32 = Color32::from_rgb(0xce, 0x39, 0x33);
+    pub const ROW_STRIPE: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
+    pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x38, 0x3c, 0x42);
+    pub const ACCENT_ACTIVE_BG: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x3a);
+    pub const INPUT_BG: Color32 = Color32::from_rgb(0x1e, 0x21, 0x25);
+    pub const LOG_BG: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
+    pub const SEARCH_HIGHLIGHT: Color32 = Color32::from_rgb(0x50, 0x46, 0x14);
+    pub const SEARCH_CURRENT: Color32 = Color32::from_rgb(0x78, 0x5a, 0x14);
 
-    pub const LIGHT_BG: Color32 = Color32::from_rgb(245, 247, 250);
-    pub const LIGHT_PANEL: Color32 = Color32::from_rgb(255, 255, 255);
-    pub const LIGHT_PANEL_ELEVATED: Color32 = Color32::from_rgb(236, 240, 244);
-    pub const LIGHT_BORDER: Color32 = Color32::from_rgb(200, 208, 218);
-    pub const LIGHT_TEXT: Color32 = Color32::from_rgb(30, 36, 44);
+    pub const LIGHT_BG: Color32 = Color32::from_rgb(0xf1, 0xf1, 0xf1);
+    pub const LIGHT_PANEL: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+    pub const LIGHT_PANEL_ELEVATED: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xe8);
     #[allow(dead_code)]
-    pub const LIGHT_TEXT_MUTED: Color32 = Color32::from_rgb(95, 105, 118);
-    pub const LIGHT_ROW_SELECTED: Color32 = Color32::from_rgba_premultiplied(0, 191, 165, 55);
-    pub const LIGHT_LOG_BG: Color32 = Color32::from_rgb(250, 252, 255);
+    pub const LIGHT_SIDEBAR: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xe8);
+    pub const LIGHT_BORDER: Color32 = Color32::from_rgb(0xc9, 0xcf, 0xd3);
+    pub const LIGHT_TEXT: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+    #[allow(dead_code)]
+    pub const LIGHT_TEXT_MUTED: Color32 = Color32::from_rgb(0x55, 0x57, 0x5d);
+    pub const LIGHT_ROW_SELECTED: Color32 = Color32::from_rgb(0xe4, 0xea, 0xec);
+    pub const LIGHT_LOG_BG: Color32 = Color32::from_rgb(0xfa, 0xfc, 0xff);
 
     pub fn apply(ctx: &Context) {
         Self::apply_mode(ctx, ThemeMode::from_settings());
@@ -72,7 +84,7 @@ impl Theme {
             ThemeMode::Light => Visuals::light(),
         };
 
-        let (bg, panel, elevated, border, text, row_selected, log_bg) = match mode {
+        let (_bg, panel, elevated, border, text, row_selected, log_bg) = match mode {
             ThemeMode::Dark => (
                 Self::BG,
                 Self::PANEL,
@@ -95,10 +107,19 @@ impl Theme {
 
         visuals.panel_fill = panel;
         visuals.window_fill = elevated;
-        visuals.extreme_bg_color = bg;
-        visuals.faint_bg_color = elevated;
+        visuals.extreme_bg_color = match mode {
+            ThemeMode::Dark => Self::INPUT_BG,
+            ThemeMode::Light => Self::LIGHT_PANEL,
+        };
+        let _ = _bg;
+        visuals.faint_bg_color = match mode {
+            ThemeMode::Dark => Self::ROW_STRIPE,
+            ThemeMode::Light => Color32::from_rgb(0xf8, 0xf8, 0xf8),
+        };
         visuals.widgets.noninteractive.bg_fill = panel;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Self::BORDER_STRONG);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Self::TEXT_BRIGHT);
         visuals.widgets.inactive.bg_fill = elevated;
         visuals.widgets.inactive.weak_bg_fill = elevated;
         visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
@@ -120,7 +141,11 @@ impl Theme {
         visuals.warn_fg_color = Self::WARNING;
         visuals.error_fg_color = Self::ERROR;
         visuals.override_text_color = Some(text);
-        visuals.window_stroke = Stroke::new(1.0_f32, border);
+        visuals.code_bg_color = match mode {
+            ThemeMode::Dark => Self::ROW_STRIPE,
+            ThemeMode::Light => Color32::from_rgb(0xf4, 0xf5, 0xf5),
+        };
+        visuals.window_stroke = Stroke::new(1.0_f32, Self::BORDER_STRONG);
         visuals.window_corner_radius = egui::CornerRadius::same(10);
         visuals.menu_corner_radius = egui::CornerRadius::same(8);
         visuals.window_shadow = egui::Shadow {

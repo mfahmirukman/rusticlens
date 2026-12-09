@@ -37,6 +37,13 @@ impl Default for SidebarState {
     }
 }
 
+fn group_label(title: &str) -> egui::RichText {
+    egui::RichText::new(title.to_uppercase())
+        .size(10.5)
+        .strong()
+        .color(Theme::TEXT_MUTED)
+}
+
 fn section_header(ui: &mut Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(
@@ -65,7 +72,7 @@ pub fn show(
     });
     ui.add_space(4.0);
     egui::Frame::new()
-        .fill(Theme::PANEL_ELEVATED)
+        .fill(Theme::SIDEBAR_LOGO)
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -108,7 +115,7 @@ pub fn show(
     }
     ui.add_space(6.0);
 
-    egui::CollapsingHeader::new("Workloads")
+    egui::CollapsingHeader::new(group_label("Workloads"))
         .default_open(state.workloads_open)
         .show_unindented(ui, |ui| {
             state.workloads_open = true;
@@ -130,7 +137,7 @@ pub fn show(
             }
         });
 
-    egui::CollapsingHeader::new("Config")
+    egui::CollapsingHeader::new(group_label("Config"))
         .default_open(state.config_open)
         .show_unindented(ui, |ui| {
             state.config_open = true;
@@ -142,7 +149,7 @@ pub fn show(
             }
         });
 
-    egui::CollapsingHeader::new("Network")
+    egui::CollapsingHeader::new(group_label("Network"))
         .default_open(state.network_open)
         .show_unindented(ui, |ui| {
             state.network_open = true;
@@ -163,7 +170,7 @@ pub fn show(
             );
         });
 
-    egui::CollapsingHeader::new("Storage")
+    egui::CollapsingHeader::new(group_label("Storage"))
         .default_open(state.storage_open)
         .show_unindented(ui, |ui| {
             state.storage_open = true;
@@ -178,7 +185,7 @@ pub fn show(
             }
         });
 
-    egui::CollapsingHeader::new("Access")
+    egui::CollapsingHeader::new(group_label("Access"))
         .default_open(state.access_open)
         .show_unindented(ui, |ui| {
             state.access_open = true;
@@ -195,7 +202,7 @@ pub fn show(
             }
         });
 
-    egui::CollapsingHeader::new("Cluster")
+    egui::CollapsingHeader::new(group_label("Cluster"))
         .default_open(state.cluster_open)
         .show_unindented(ui, |ui| {
             state.cluster_open = true;
@@ -213,7 +220,7 @@ pub fn show(
             .color(Theme::TEXT_MUTED),
     );
 
-    egui::CollapsingHeader::new("Helm")
+    egui::CollapsingHeader::new(group_label("Helm"))
         .default_open(state.helm_open)
         .show_unindented(ui, |ui| {
             state.helm_open = true;
@@ -246,12 +253,15 @@ pub fn show(
 fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> bool {
     let mut clicked = false;
     let fill = if selected {
-        Theme::ACCENT_ACTIVE_BG
+        Theme::SIDEBAR_ACTIVE
     } else {
         egui::Color32::TRANSPARENT
     };
     let text = if selected {
-        egui::RichText::new(label).size(13.0).color(Theme::ACCENT)
+        egui::RichText::new(label)
+            .size(13.0)
+            .strong()
+            .color(Theme::TEXT_BRIGHT)
     } else {
         egui::RichText::new(label).size(13.0).color(Theme::TEXT)
     };
@@ -264,6 +274,16 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> bool {
             let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if selected {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        resp.rect.left_top(),
+                        egui::vec2(3.0, resp.rect.height()),
+                    ),
+                    0.0,
+                    Theme::ACCENT,
+                );
             }
             clicked = resp.clicked();
         });

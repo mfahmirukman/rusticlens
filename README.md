@@ -4,7 +4,7 @@ A native Rust Kubernetes IDE — a lightweight Freelens/Lens alternative without
 
 Built with **egui** for the desktop UI, **ratatui** for the terminal UI, and **kube-rs** for cluster communication. Typical GUI memory use is ~100–150 MB RSS (egui + async runtime + cluster watches), vs 300–800+ MB for Electron-based clients.
 
-**Current version: 0.7.1**
+**Current version: 0.7.3**
 
 ## What's implemented
 
@@ -35,7 +35,7 @@ See [Roadmap](docs/ROADMAP.md) for version history (v0.1–v0.5) and future work
 - Load kubeconfig and switch contexts (including Teleport after `tsh login`)
 - **Icon rail** for pinned contexts + **multi-cluster tabs** (open/switch/close contexts; tab list persisted)
 - Freelens-inspired layout: collapsible sidebar, workload tabs, resource list + bottom logs panel
-- **50/50 vertical split** between resource list and logs on first launch (until you resize)
+- Bottom log panel appears only once a pod log tab is open (hidden otherwise)
 - **Detail panel** (Describe / Events / Metrics) opens on demand with **`D`** / palette Describe — not on row select alone; close with **✕** or **Esc** (selection stays)
 - Namespace selector; UI state persisted in `~/.config/rusticlens/settings.json`
 - **Cluster settings** — merge extra kubeconfig files and toggle native port-forward (Ctrl+K → Cluster settings)

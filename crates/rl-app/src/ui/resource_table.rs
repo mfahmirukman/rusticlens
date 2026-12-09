@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use egui::{Color32, Ui};
@@ -11,20 +12,104 @@ use crate::ui::pod_menu::show_pod_context_menu;
 use crate::ui::service_menu::show_service_context_menu;
 use crate::ui::statefulset_menu::show_statefulset_context_menu;
 use crate::ui::theme::Theme;
-
-const ROW_HEIGHT: f32 = 24.0;
+use crate::ui::widgets;
 
 pub struct TableState {
-    pub selected: Option<usize>,
-    pub checked: HashSet<usize>,
+    pub selected: Option<RowKey>,
+    pub checked: HashSet<RowKey>,
     pub filter: String,
+    pub sort: SortState,
+    /// Body row height. The header stays fixed; compact = 24px, comfortable = 28px.
+    pub row_height: f32,
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            checked: HashSet::new(),
+            filter: String::new(),
+            sort: SortState::default(),
+            row_height: Theme::ROW_HEIGHT,
+        }
+    }
+}
+
+/// Stable row identity. Indices shift when the list is sorted, filtered or
+/// refreshed; the name+namespace pair does not.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RowKey {
+    pub namespace: String,
+    pub name: String,
+}
+
+impl RowKey {
+    pub fn of(row: &ResourceRow) -> Self {
+        Self {
+            namespace: row.namespace.clone(),
+            name: row.name.clone(),
+        }
+    }
+
+    fn matches(&self, row: &ResourceRow) -> bool {
+        self.namespace == row.namespace && self.name == row.name
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortColumn {
+    Name,
+    Namespace,
+    Status,
+    Ready,
+    Age,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SortState {
+    pub column: Option<SortColumn>,
+    pub ascending: bool,
+}
+
+impl SortState {
+    fn toggle(&mut self, column: SortColumn) {
+        if self.column == Some(column) {
+            self.ascending = !self.ascending;
+        } else {
+            self.column = Some(column);
+            self.ascending = true;
+        }
+    }
 }
 
 impl TableState {
+    pub fn is_selected(&self, row: &ResourceRow) -> bool {
+        self.selected.as_ref().is_some_and(|key| key.matches(row))
+    }
+
+    pub fn select(&mut self, row: &ResourceRow) {
+        self.selected = Some(RowKey::of(row));
+    }
+
+    /// Index into `rows` for the current selection, if it still exists.
+    pub fn selected_index(&self, rows: &[ResourceRow]) -> Option<usize> {
+        let key = self.selected.as_ref()?;
+        rows.iter().position(|row| key.matches(row))
+    }
+
+    pub fn selected_row<'a>(&self, rows: &'a [ResourceRow]) -> Option<&'a ResourceRow> {
+        self.selected_index(rows).and_then(|idx| rows.get(idx))
+    }
+
     pub fn selected_name<'a>(&self, rows: &'a [ResourceRow]) -> Option<&'a str> {
-        self.selected
-            .and_then(|idx| rows.get(idx))
-            .map(|row| row.name.as_str())
+        self.selected_row(rows).map(|row| row.name.as_str())
+    }
+
+    /// Drop the selection once the row disappears from the snapshot.
+    pub fn reconcile(&mut self, rows: &[ResourceRow]) {
+        if self.selected_index(rows).is_none() {
+            self.selected = None;
+        }
     }
 }
 
@@ -55,26 +140,19 @@ pub struct ListHeader<'a> {
 }
 
 pub fn show_header(ui: &mut Ui, header: ListHeader<'_>) {
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(header.kind.label())
-                .size(18.0)
+                .size(15.0)
                 .strong()
-                .color(Theme::TEXT),
+                .color(Theme::TEXT_BRIGHT),
         );
-        ui.label(
-            egui::RichText::new(format!("{} items", header.row_count)).color(Theme::TEXT_MUTED),
-        );
+        widgets::chip(ui, &format!("{} items", header.row_count), Theme::ACCENT);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(
-                egui::TextEdit::singleline(header.filter)
-                    .hint_text(format!("Search {}...", header.kind.label()))
-                    .desired_width(200.0),
-            );
-            ui.label(egui::RichText::new("Namespace").color(Theme::TEXT_MUTED));
             egui::ComboBox::from_id_salt("list_namespace")
-                .selected_text(header.namespace)
-                .width(160.0)
+                .selected_text(egui::RichText::new(header.namespace).size(12.0))
+                .width(170.0)
                 .show_ui(ui, |ui| {
                     for ns in header.namespaces {
                         if ui.selectable_label(header.namespace == ns, ns).clicked() {
@@ -82,9 +160,31 @@ pub fn show_header(ui: &mut Ui, header: ListHeader<'_>) {
                         }
                     }
                 });
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(Theme::INPUT_BG)
+                .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER))
+                .corner_radius(egui::CornerRadius::same(Theme::RADIUS_S))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(header.filter)
+                            .frame(false)
+                            .hint_text(format!("Filter {}...", header.kind.label()))
+                            .desired_width(190.0),
+                    );
+                });
+            if !header.filter.is_empty()
+                && ui
+                    .small_button("clear")
+                    .on_hover_text("Clear filter")
+                    .clicked()
+            {
+                header.filter.clear();
+            }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -118,23 +218,35 @@ pub fn show(
     );
 
     let filter = state.filter.to_lowercase();
-    let filtered: Vec<(usize, &ResourceRow)> = rows
+    let mut filtered: Vec<(usize, &ResourceRow)> = rows
         .iter()
         .enumerate()
         .filter(|(_, row)| filter.is_empty() || row.name.to_lowercase().contains(&filter))
         .collect();
 
+    if let Some(column) = state.sort.column {
+        filtered.sort_by(|(_, a), (_, b)| {
+            let ord = sort_cmp(a, b, column);
+            let ord = if state.sort.ascending {
+                ord
+            } else {
+                ord.reverse()
+            };
+            ord.then_with(|| a.name.cmp(&b.name))
+        });
+    }
+
     if filtered.is_empty() {
-        ui.add_space(20.0);
-        ui.label(egui::RichText::new("No resources found.").color(Theme::TEXT_MUTED));
+        widgets::empty_state(
+            ui,
+            crate::ui::icons::Icon::Search,
+            "No resources",
+            "Nothing matches the filter or namespace. Clear it or pick another namespace.",
+        );
         return None;
     }
 
-    if let Some(selected) = state.selected {
-        if selected >= rows.len() || filtered.iter().all(|(idx, _)| *idx != selected) {
-            state.selected = None;
-        }
-    }
+    state.reconcile(rows);
 
     match kind {
         ResourceKind::Deployment => show_deployment_table(ui, &filtered, state, &mut None, false),
@@ -181,7 +293,6 @@ pub fn show_cronjob_jobs(ui: &mut Ui, cronjob_name: &str, job_rows: &[ResourceRo
     }
 
     TableBuilder::new(ui)
-        .striped(true)
         .resizable(true)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::auto().at_least(200.0))
@@ -189,7 +300,7 @@ pub fn show_cronjob_jobs(ui: &mut Ui, cronjob_name: &str, job_rows: &[ResourceRo
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(80.0))
-        .header(26.0, |mut header| {
+        .header(Theme::ROW_HEIGHT, |mut header| {
             header.col(|ui| header_cell(ui, "Name"));
             header.col(|ui| header_cell(ui, "Namespace"));
             header.col(|ui| header_cell(ui, "Completions"));
@@ -197,13 +308,13 @@ pub fn show_cronjob_jobs(ui: &mut Ui, cronjob_name: &str, job_rows: &[ResourceRo
             header.col(|ui| header_cell(ui, "Status"));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, owned.len(), |mut row| {
+            body.rows(Theme::ROW_HEIGHT, owned.len(), |mut row| {
                 let resource = owned[row.index()];
                 row.col(|ui| {
-                    text_cell(ui, &resource.name, false, Some(Theme::LINK));
+                    text_cell(ui, &resource.name, false, Some(Theme::TEXT));
                 });
                 row.col(|ui| {
-                    text_cell(ui, &resource.namespace, false, Some(Theme::LINK));
+                    text_cell(ui, &resource.namespace, false, Some(Theme::TEXT_MUTED));
                 });
                 row.col(|ui| text_cell(ui, &resource.ready, false, None));
                 row.col(|ui| text_cell(ui, &resource.age, false, None));
@@ -220,8 +331,8 @@ fn show_service_table(
     inline_menu: bool,
 ) -> Option<(usize, RowContextAction)> {
     let mut action = context_action.clone();
+    let mut sort = state.sort;
     TableBuilder::new(ui)
-        .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -235,33 +346,33 @@ fn show_service_table(
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(36.0))
-        .header(26.0, |mut header| {
+        .header(Theme::ROW_HEIGHT, |mut header| {
             header.col(|ui| header_cell(ui, ""));
-            header.col(|ui| header_cell(ui, "Name"));
-            header.col(|ui| header_cell(ui, "Namespace"));
+            header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
+            header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
             header.col(|ui| header_cell(ui, "Type"));
             header.col(|ui| header_cell(ui, "Cluster IP"));
             header.col(|ui| header_cell(ui, "External IP"));
             header.col(|ui| header_cell(ui, "Ports"));
-            header.col(|ui| header_cell(ui, "Age"));
-            header.col(|ui| header_cell(ui, "Status"));
+            header.col(|ui| sortable_header(ui, "Age", SortColumn::Age, &mut sort));
+            header.col(|ui| sortable_header(ui, "Status", SortColumn::Status, &mut sort));
             header.col(|ui| header_cell(ui, ""));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
-                let selected = state.selected == Some(original_idx);
+                let selected = state.is_selected(resource);
                 row.set_selected(selected);
 
-                row.col(|ui| checkbox_cell(ui, original_idx, state));
+                row.col(|ui| checkbox_cell(ui, resource, state));
                 row.col(|ui| {
                     name_cell(ui, &resource.name, selected, || {
-                        state.selected = Some(original_idx);
+                        state.select(resource);
                     });
                 });
                 row.col(|ui| {
-                    text_cell(ui, &resource.namespace, selected, Some(Theme::LINK));
+                    text_cell(ui, &resource.namespace, selected, Some(Theme::TEXT_MUTED));
                 });
                 row.col(|ui| text_cell(ui, &resource.service_type, selected, None));
                 row.col(|ui| text_cell(ui, &resource.cluster_ip, selected, None));
@@ -277,13 +388,14 @@ fn show_service_table(
                 });
 
                 let row_resp = row.response();
-                handle_row_interaction(&row_resp, original_idx, state, &mut action);
+                handle_row_interaction(&row_resp, resource, state, &mut action);
                 let ports = resource.service_ports.clone();
                 row_resp.context_menu(|ui| {
                     show_service_context_menu(ui, original_idx, &ports, &mut action);
                 });
             });
         });
+    state.sort = sort;
     if inline_menu {
         action
     } else {
@@ -299,8 +411,8 @@ fn show_deployment_table(
     inline_menu: bool,
 ) -> Option<(usize, RowContextAction)> {
     let mut action = context_action.clone();
+    let mut sort = state.sort;
     TableBuilder::new(ui)
-        .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -312,31 +424,31 @@ fn show_deployment_table(
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(36.0))
-        .header(26.0, |mut header| {
+        .header(Theme::ROW_HEIGHT, |mut header| {
             header.col(|ui| header_cell(ui, ""));
-            header.col(|ui| header_cell(ui, "Name"));
-            header.col(|ui| header_cell(ui, "Namespace"));
-            header.col(|ui| header_cell(ui, "Ready"));
+            header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
+            header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
+            header.col(|ui| sortable_header(ui, "Ready", SortColumn::Ready, &mut sort));
             header.col(|ui| header_cell(ui, "Up-to-date"));
             header.col(|ui| header_cell(ui, "Available"));
-            header.col(|ui| header_cell(ui, "Age"));
+            header.col(|ui| sortable_header(ui, "Age", SortColumn::Age, &mut sort));
             header.col(|ui| header_cell(ui, ""));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
-                let selected = state.selected == Some(original_idx);
+                let selected = state.is_selected(resource);
                 row.set_selected(selected);
 
-                row.col(|ui| checkbox_cell(ui, original_idx, state));
+                row.col(|ui| checkbox_cell(ui, resource, state));
                 row.col(|ui| {
                     name_cell(ui, &resource.name, selected, || {
-                        state.selected = Some(original_idx);
+                        state.select(resource);
                     });
                 });
                 row.col(|ui| {
-                    text_cell(ui, &resource.namespace, selected, Some(Theme::LINK));
+                    text_cell(ui, &resource.namespace, selected, Some(Theme::TEXT_MUTED));
                 });
                 row.col(|ui| text_cell(ui, &resource.ready, selected, None));
                 row.col(|ui| text_cell(ui, &resource.up_to_date, selected, None));
@@ -349,12 +461,13 @@ fn show_deployment_table(
                 });
 
                 let row_resp = row.response();
-                handle_row_interaction(&row_resp, original_idx, state, &mut action);
+                handle_row_interaction(&row_resp, resource, state, &mut action);
                 row_resp.context_menu(|ui| {
                     show_deployment_context_menu(ui, original_idx, &mut action);
                 });
             });
         });
+    state.sort = sort;
     if inline_menu {
         action
     } else {
@@ -370,8 +483,8 @@ fn show_cronjob_table(
     inline_menu: bool,
 ) -> Option<(usize, RowContextAction)> {
     let mut action = context_action.clone();
+    let mut sort = state.sort;
     TableBuilder::new(ui)
-        .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -385,34 +498,34 @@ fn show_cronjob_table(
         .column(Column::auto().at_least(90.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(36.0))
-        .header(26.0, |mut header| {
+        .header(Theme::ROW_HEIGHT, |mut header| {
             header.col(|ui| header_cell(ui, ""));
-            header.col(|ui| header_cell(ui, "Name"));
-            header.col(|ui| header_cell(ui, "Namespace"));
+            header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
+            header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
             header.col(|ui| header_cell(ui, "Schedule"));
             header.col(|ui| header_cell(ui, "Timezone"));
             header.col(|ui| header_cell(ui, "Resumed"));
             header.col(|ui| header_cell(ui, "Active"));
             header.col(|ui| header_cell(ui, "Last schedule"));
-            header.col(|ui| header_cell(ui, "Age"));
+            header.col(|ui| sortable_header(ui, "Age", SortColumn::Age, &mut sort));
             header.col(|ui| header_cell(ui, ""));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
-                let selected = state.selected == Some(original_idx);
+                let selected = state.is_selected(resource);
                 let resumed = resource.resumed == "True";
                 row.set_selected(selected);
 
-                row.col(|ui| checkbox_cell(ui, original_idx, state));
+                row.col(|ui| checkbox_cell(ui, resource, state));
                 row.col(|ui| {
                     name_cell(ui, &resource.name, selected, || {
-                        state.selected = Some(original_idx);
+                        state.select(resource);
                     });
                 });
                 row.col(|ui| {
-                    text_cell(ui, &resource.namespace, selected, Some(Theme::LINK));
+                    text_cell(ui, &resource.namespace, selected, Some(Theme::TEXT_MUTED));
                 });
                 row.col(|ui| text_cell(ui, &resource.schedule, selected, None));
                 row.col(|ui| text_cell(ui, &resource.timezone, selected, None));
@@ -427,12 +540,13 @@ fn show_cronjob_table(
                 });
 
                 let row_resp = row.response();
-                handle_row_interaction(&row_resp, original_idx, state, &mut action);
+                handle_row_interaction(&row_resp, resource, state, &mut action);
                 row_resp.context_menu(|ui| {
                     show_cronjob_context_menu(ui, original_idx, resumed, &mut action);
                 });
             });
         });
+    state.sort = sort;
     if inline_menu {
         action
     } else {
@@ -452,8 +566,8 @@ fn show_pod_table(
     on_pod_menu_open: &mut impl FnMut(&str),
 ) -> Option<(usize, RowContextAction)> {
     let mut action = context_action.clone();
+    let mut sort = state.sort;
     TableBuilder::new(ui)
-        .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -466,31 +580,31 @@ fn show_pod_table(
         .column(Column::auto().at_least(90.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(80.0))
-        .header(26.0, |mut header| {
-            header.col(|ui| header_cell(ui, "Name"));
-            header.col(|ui| header_cell(ui, "Namespace"));
-            header.col(|ui| header_cell(ui, "Containers"));
+        .header(Theme::ROW_HEIGHT, |mut header| {
+            header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
+            header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
+            header.col(|ui| sortable_header(ui, "Containers", SortColumn::Ready, &mut sort));
             header.col(|ui| header_cell(ui, "CPU"));
             header.col(|ui| header_cell(ui, "Memory"));
             header.col(|ui| header_cell(ui, "Restarts"));
             header.col(|ui| header_cell(ui, "Controlled By"));
-            header.col(|ui| header_cell(ui, "Age"));
-            header.col(|ui| header_cell(ui, "Status"));
+            header.col(|ui| sortable_header(ui, "Age", SortColumn::Age, &mut sort));
+            header.col(|ui| sortable_header(ui, "Status", SortColumn::Status, &mut sort));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
-                let selected = state.selected == Some(original_idx);
+                let selected = state.is_selected(resource);
                 row.set_selected(selected);
 
                 row.col(|ui| {
                     name_cell(ui, &resource.name, selected, || {
-                        state.selected = Some(original_idx);
+                        state.select(resource);
                     });
                 });
                 row.col(|ui| {
-                    text_cell(ui, &resource.namespace, selected, Some(Theme::LINK));
+                    text_cell(ui, &resource.namespace, selected, Some(Theme::TEXT_MUTED));
                 });
                 row.col(|ui| text_cell(ui, &resource.ready, selected, None));
                 row.col(|ui| {
@@ -501,17 +615,22 @@ fn show_pod_table(
                 });
                 row.col(|ui| text_cell(ui, &resource.restarts, selected, None));
                 row.col(|ui| {
-                    text_cell(ui, &resource.controlled_by, selected, Some(Theme::LINK));
+                    text_cell(
+                        ui,
+                        &resource.controlled_by,
+                        selected,
+                        Some(Theme::TEXT_MUTED),
+                    );
                 });
                 row.col(|ui| text_cell(ui, &resource.age, selected, None));
                 row.col(|ui| status_cell(ui, &resource.status, selected));
 
                 let row_resp = row.response();
                 if row_resp.double_clicked() {
-                    state.selected = Some(original_idx);
+                    state.select(resource);
                     action = Some((original_idx, RowContextAction::Logs { container: None }));
                 } else if row_resp.clicked() {
-                    state.selected = Some(original_idx);
+                    state.select(resource);
                 }
 
                 let menu_containers = if menu_containers_pod == Some(resource.name.as_str()) {
@@ -531,6 +650,7 @@ fn show_pod_table(
                 });
             });
         });
+    state.sort = sort;
     if inline_menu {
         action
     } else {
@@ -548,50 +668,63 @@ fn show_default_table(
 ) -> Option<(usize, RowContextAction)> {
     let mut action = context_action.clone();
     let show_metrics = kind == ResourceKind::Pod;
-    TableBuilder::new(ui)
-        .striped(true)
+    let mut sort = state.sort;
+    let ready_label = if kind == ResourceKind::HorizontalPodAutoscaler {
+        "Replicas"
+    } else {
+        "Ready"
+    };
+    let widths: &[f32] = if show_metrics {
+        &[180.0, 100.0, 70.0, 60.0, 60.0, 60.0, 160.0, 50.0, 80.0]
+    } else {
+        &[180.0, 100.0, 80.0, 60.0, 160.0, 50.0, 80.0]
+    };
+    let mut builder = TableBuilder::new(ui)
         .resizable(true)
         .sense(egui::Sense::click())
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::auto().at_least(180.0))
-        .column(Column::auto().at_least(100.0))
-        .column(Column::auto().at_least(70.0))
-        .column(Column::auto().at_least(60.0))
-        .column(Column::auto().at_least(60.0))
-        .column(Column::auto().at_least(60.0))
-        .column(Column::auto().at_least(90.0))
-        .column(Column::auto().at_least(50.0))
-        .column(Column::auto().at_least(80.0))
-        .header(26.0, |mut header| {
-            header.col(|ui| header_cell(ui, "Name"));
-            header.col(|ui| header_cell(ui, "Namespace"));
-            header.col(|ui| header_cell(ui, if show_metrics { "Containers" } else { "Ready" }));
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+    for width in widths {
+        builder = builder.column(Column::auto().at_least(*width));
+    }
+    builder
+        .header(Theme::ROW_HEIGHT, |mut header| {
+            header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
+            header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
+            header.col(|ui| {
+                sortable_header(
+                    ui,
+                    if show_metrics {
+                        "Containers"
+                    } else {
+                        ready_label
+                    },
+                    SortColumn::Ready,
+                    &mut sort,
+                )
+            });
             if show_metrics {
                 header.col(|ui| header_cell(ui, "CPU"));
                 header.col(|ui| header_cell(ui, "Memory"));
-            } else {
-                header.col(|ui| header_cell(ui, ""));
-                header.col(|ui| header_cell(ui, ""));
             }
             header.col(|ui| header_cell(ui, "Restarts"));
             header.col(|ui| header_cell(ui, "Controlled By"));
-            header.col(|ui| header_cell(ui, "Age"));
-            header.col(|ui| header_cell(ui, "Status"));
+            header.col(|ui| sortable_header(ui, "Age", SortColumn::Age, &mut sort));
+            header.col(|ui| sortable_header(ui, "Status", SortColumn::Status, &mut sort));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
-                let selected = state.selected == Some(original_idx);
+                let selected = state.is_selected(resource);
                 row.set_selected(selected);
 
                 row.col(|ui| {
                     name_cell(ui, &resource.name, selected, || {
-                        state.selected = Some(original_idx);
+                        state.select(resource);
                     });
                 });
                 row.col(|ui| {
-                    text_cell(ui, &resource.namespace, selected, Some(Theme::LINK));
+                    text_cell(ui, &resource.namespace, selected, Some(Theme::TEXT_MUTED));
                 });
                 row.col(|ui| text_cell(ui, &resource.ready, selected, None));
                 if show_metrics {
@@ -601,24 +734,22 @@ fn show_default_table(
                     row.col(|ui| {
                         text_cell(ui, &resource.memory, selected, Some(Theme::TEXT_MUTED));
                     });
-                } else {
-                    row.col(|ui| {
-                        ui.label("");
-                    });
-                    row.col(|ui| {
-                        ui.label("");
-                    });
                 }
                 row.col(|ui| text_cell(ui, &resource.restarts, selected, None));
                 row.col(|ui| {
-                    text_cell(ui, &resource.controlled_by, selected, Some(Theme::LINK));
+                    text_cell(
+                        ui,
+                        &resource.controlled_by,
+                        selected,
+                        Some(Theme::TEXT_MUTED),
+                    );
                 });
                 row.col(|ui| text_cell(ui, &resource.age, selected, None));
                 row.col(|ui| status_cell(ui, &resource.status, selected));
 
                 let row_resp = row.response();
                 if row_resp.clicked() {
-                    state.selected = Some(original_idx);
+                    state.select(resource);
                 }
                 if kind == ResourceKind::StatefulSet {
                     row_resp.context_menu(|ui| {
@@ -635,6 +766,7 @@ fn show_default_table(
                 }
             });
         });
+    state.sort = sort;
     if inline_menu {
         action
     } else {
@@ -644,22 +776,23 @@ fn show_default_table(
 
 fn handle_row_interaction(
     row_resp: &egui::Response,
-    original_idx: usize,
+    resource: &ResourceRow,
     state: &mut TableState,
     _action: &mut Option<(usize, RowContextAction)>,
 ) {
     if row_resp.clicked() {
-        state.selected = Some(original_idx);
+        state.select(resource);
     }
 }
 
-fn checkbox_cell(ui: &mut Ui, idx: usize, state: &mut TableState) {
-    let mut checked = state.checked.contains(&idx);
+fn checkbox_cell(ui: &mut Ui, resource: &ResourceRow, state: &mut TableState) {
+    let key = RowKey::of(resource);
+    let mut checked = state.checked.contains(&key);
     if ui.checkbox(&mut checked, "").changed() {
         if checked {
-            state.checked.insert(idx);
+            state.checked.insert(key);
         } else {
-            state.checked.remove(&idx);
+            state.checked.remove(&key);
         }
     }
 }
@@ -685,19 +818,92 @@ fn header_cell(ui: &mut Ui, text: &str) {
     if text.is_empty() {
         ui.label("");
     } else {
-        ui.label(egui::RichText::new(text).strong().color(Theme::TEXT_MUTED));
+        ui.label(
+            egui::RichText::new(text)
+                .size(11.0)
+                .strong()
+                .color(Theme::TEXT_MUTED),
+        );
     }
+}
+
+fn sortable_header(ui: &mut Ui, text: &str, column: SortColumn, sort: &mut SortState) {
+    let suffix = match sort.column {
+        Some(active) if active == column => {
+            if sort.ascending {
+                " ▲"
+            } else {
+                " ▼"
+            }
+        }
+        _ => "",
+    };
+    let label = egui::RichText::new(format!("{text}{suffix}"))
+        .size(11.0)
+        .strong()
+        .color(Theme::TEXT_MUTED);
+    let resp = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+    if resp.clicked() {
+        sort.toggle(column);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+fn sort_cmp(a: &ResourceRow, b: &ResourceRow, column: SortColumn) -> Ordering {
+    match column {
+        SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        SortColumn::Namespace => a
+            .namespace
+            .to_lowercase()
+            .cmp(&b.namespace.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name)),
+        SortColumn::Status => a.status.to_lowercase().cmp(&b.status.to_lowercase()),
+        SortColumn::Ready => ready_rank(&a.ready).cmp(&ready_rank(&b.ready)),
+        SortColumn::Age => age_seconds(&a.age).cmp(&age_seconds(&b.age)),
+    }
+}
+
+/// `1/3` -> `(1, 3)`; anything unparseable sorts last.
+fn ready_rank(text: &str) -> (u64, u64, bool) {
+    let mut parts = text.split('/');
+    let ready = parts.next().and_then(|v| v.trim().parse::<u64>().ok());
+    let total = parts.next().and_then(|v| v.trim().parse::<u64>().ok());
+    match (ready, total) {
+        (Some(ready), Some(total)) => (ready, total, false),
+        _ => (u64::MAX, u64::MAX, true),
+    }
+}
+
+/// Inverse of `format_age` (`45s`, `12m`, `3h`, `2d`) as seconds.
+fn age_seconds(text: &str) -> u64 {
+    let text = text.trim();
+    let (value, scale) = match text.chars().last() {
+        Some('s') => (&text[..text.len() - 1], 1),
+        Some('m') => (&text[..text.len() - 1], 60),
+        Some('h') => (&text[..text.len() - 1], 3_600),
+        Some('d') => (&text[..text.len() - 1], 86_400),
+        _ => return u64::MAX,
+    };
+    value.parse::<u64>().map(|v| v * scale).unwrap_or(u64::MAX)
 }
 
 fn name_cell(ui: &mut Ui, name: &str, selected: bool, mut on_click: impl FnMut()) {
     let resp = if selected {
-        ui.add(egui::Label::new(egui::RichText::new(name).strong()).sense(egui::Sense::click()))
+        ui.add(
+            egui::Label::new(egui::RichText::new(name).strong().color(Theme::TEXT_BRIGHT))
+                .sense(egui::Sense::click()),
+        )
     } else {
         ui.add(
-            egui::Label::new(egui::RichText::new(name).color(Theme::LINK))
+            egui::Label::new(egui::RichText::new(name).color(Theme::TEXT))
                 .sense(egui::Sense::click()),
         )
     };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if resp.clicked() {
         on_click();
     }
@@ -726,12 +932,12 @@ fn resumed_cell(ui: &mut Ui, resumed: &str, selected: bool) {
     }
 }
 
-fn status_cell(ui: &mut Ui, status: &str, selected: bool) {
-    if selected {
-        ui.label(status);
-    } else {
-        ui.label(egui::RichText::new(status).color(Theme::status_color(status)));
+fn status_cell(ui: &mut Ui, status: &str, _selected: bool) {
+    if status.is_empty() || status == "-" {
+        ui.label(egui::RichText::new("-").color(Theme::TEXT_MUTED));
+        return;
     }
+    widgets::status(ui, status);
 }
 
 pub struct OverviewWorkloadCounts {
@@ -754,15 +960,23 @@ pub fn show_overview(
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new("Cluster Overview")
-            .size(20.0)
+            .size(18.0)
             .strong()
             .color(Theme::TEXT),
     );
     ui.add_space(8.0);
-    ui.label(format!("Context: {context}"));
-    ui.label(format!(
-        "Namespace: {namespace} (workload counts below are namespace-scoped)"
-    ));
+    ui.label(
+        egui::RichText::new(format!("Context: {context}"))
+            .size(12.0)
+            .color(Theme::TEXT_MUTED),
+    );
+    ui.label(
+        egui::RichText::new(format!(
+            "Namespace: {namespace} (workload counts below are namespace-scoped)"
+        ))
+        .size(12.0)
+        .color(Theme::TEXT_MUTED),
+    );
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         stat_card(ui, "Pods (ns)", pod_rows.len());
@@ -780,7 +994,7 @@ pub fn show_overview(
         ui.add_space(16.0);
         ui.label(
             egui::RichText::new("Cluster-wide")
-                .size(16.0)
+                .size(14.0)
                 .strong()
                 .color(Theme::TEXT),
         );
@@ -805,7 +1019,6 @@ pub fn show_overview(
             ui.label(egui::RichText::new("No nodes found.").color(Theme::TEXT_MUTED));
         } else {
             TableBuilder::new(ui)
-                .striped(true)
                 .resizable(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .column(Column::auto().at_least(160.0))
@@ -815,7 +1028,7 @@ pub fn show_overview(
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(90.0))
-                .header(26.0, |mut header| {
+                .header(Theme::ROW_HEIGHT, |mut header| {
                     header.col(|ui| header_cell(ui, "Node"));
                     header.col(|ui| header_cell(ui, "Ready"));
                     header.col(|ui| header_cell(ui, "Pods"));
@@ -825,9 +1038,9 @@ pub fn show_overview(
                     header.col(|ui| header_cell(ui, "Mem cap"));
                 })
                 .body(|body| {
-                    body.rows(ROW_HEIGHT, dash.nodes.len(), |mut row| {
+                    body.rows(Theme::ROW_HEIGHT, dash.nodes.len(), |mut row| {
                         let node = &dash.nodes[row.index()];
-                        row.col(|ui| text_cell(ui, &node.name, false, Some(Theme::LINK)));
+                        row.col(|ui| text_cell(ui, &node.name, false, Some(Theme::TEXT)));
                         row.col(|ui| status_cell(ui, &node.ready, false));
                         row.col(|ui| text_cell(ui, &node.pods.to_string(), false, None));
                         row.col(|ui| text_cell(ui, &node.cpu_allocatable, false, None));
@@ -847,9 +1060,17 @@ fn stat_card(ui: &mut Ui, label: &str, value: usize) {
     egui::Frame::new()
         .fill(Theme::PANEL_ELEVATED)
         .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER))
-        .inner_margin(12.0)
+        .corner_radius(egui::CornerRadius::same(Theme::RADIUS_M))
+        .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).small().color(Theme::TEXT_MUTED));
+            ui.set_min_width(96.0);
+            ui.label(
+                egui::RichText::new(label.to_uppercase())
+                    .size(10.0)
+                    .strong()
+                    .color(Theme::TEXT_MUTED),
+            );
+            ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(value.to_string())
                     .size(22.0)
@@ -858,4 +1079,86 @@ fn stat_card(ui: &mut Ui, label: &str, value: usize) {
             );
         });
     ui.add_space(8.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, namespace: &str, ready: &str, status: &str, age: &str) -> ResourceRow {
+        ResourceRow::new(
+            name.to_string(),
+            namespace.to_string(),
+            ready.to_string(),
+            status.to_string(),
+            "0".to_string(),
+            age.to_string(),
+        )
+    }
+
+    #[test]
+    fn selection_follows_the_row_when_the_list_is_reordered() {
+        let mut state = TableState::default();
+        let rows = [
+            row("a", "default", "1/1", "Running", "2m"),
+            row("b", "default", "1/1", "Running", "3d"),
+        ];
+        state.select(&rows[1]);
+        let reordered = [rows[1].clone(), rows[0].clone()];
+        assert_eq!(state.selected_name(&reordered), Some("b"));
+        assert_eq!(state.selected_index(&reordered), Some(0));
+    }
+
+    #[test]
+    fn reconcile_drops_vanished_selection() {
+        let mut state = TableState::default();
+        let rows = [row("a", "default", "1/1", "Running", "2m")];
+        state.select(&rows[0]);
+        state.reconcile(&[]);
+        assert!(state.selected.is_none());
+    }
+
+    #[test]
+    fn toggle_flips_direction_for_the_same_column() {
+        let mut sort = SortState::default();
+        sort.toggle(SortColumn::Name);
+        assert_eq!(
+            sort,
+            SortState {
+                column: Some(SortColumn::Name),
+                ascending: true
+            }
+        );
+        sort.toggle(SortColumn::Name);
+        assert!(!sort.ascending);
+        sort.toggle(SortColumn::Age);
+        assert_eq!(
+            sort,
+            SortState {
+                column: Some(SortColumn::Age),
+                ascending: true
+            }
+        );
+    }
+
+    #[test]
+    fn age_orders_numerically_not_lexically() {
+        assert!(age_seconds("45s") < age_seconds("12m"));
+        assert!(age_seconds("12m") < age_seconds("3h"));
+        assert!(age_seconds("3h") < age_seconds("2d"));
+        assert_eq!(age_seconds("-"), u64::MAX);
+    }
+
+    #[test]
+    fn ready_rank_orders_partial_rollouts_before_ready() {
+        assert!(ready_rank("0/3") < ready_rank("3/3"));
+        assert!(ready_rank("garbage") > ready_rank("9/9"));
+    }
+
+    #[test]
+    fn status_sort_is_case_insensitive() {
+        let a = row("a", "default", "1/1", "running", "2m");
+        let b = row("b", "default", "1/1", "Pending", "2m");
+        assert_eq!(sort_cmp(&a, &b, SortColumn::Status), Ordering::Greater);
+    }
 }

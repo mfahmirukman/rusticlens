@@ -20,7 +20,7 @@ use crate::ui::embedded_terminal::{self, EmbeddedTerminalAction, EmbeddedTermina
 use crate::ui::icon_rail::{self, IconRailAction, IconRailState};
 use crate::ui::log_panel::{show_tab_bar, show_tab_content, LogPanelState};
 use crate::ui::log_tabs::LogTabsState;
-use crate::ui::resource_table::{RowContextAction, TableState};
+use crate::ui::resource_table::{RowContextAction, RowKey, TableState};
 use crate::ui::settings_dialog::{self, SettingsDialogState};
 use crate::ui::sidebar::SidebarState;
 use crate::ui::theme::{Theme, ThemeMode};
@@ -52,6 +52,28 @@ enum PaletteCommand {
     ToggleTheme,
     ApplyYaml,
     ClusterSettings,
+    ShowShortcuts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastSeverity {
+    Info,
+    Error,
+}
+
+struct Toast {
+    text: String,
+    severity: ToastSeverity,
+    born: std::time::Instant,
+}
+
+impl Toast {
+    fn ttl(&self) -> std::time::Duration {
+        match self.severity {
+            ToastSeverity::Info => std::time::Duration::from_secs(6),
+            ToastSeverity::Error => std::time::Duration::from_secs(12),
+        }
+    }
 }
 
 pub struct RusticlensApp {
@@ -87,6 +109,9 @@ pub struct RusticlensApp {
     bottom_height_user_set: bool,
     palette_open: bool,
     palette_query: String,
+    shortcuts_open: bool,
+    toasts: Vec<Toast>,
+    last_window_rect: Option<egui::Rect>,
     row_count: usize,
     log_panel: LogPanelState,
     detail_tab: DetailTab,
@@ -121,9 +146,12 @@ impl RusticlensApp {
             backend,
             sidebar: SidebarState::default(),
             table: TableState {
-                selected: None,
-                checked: std::collections::HashSet::new(),
-                filter: String::new(),
+                row_height: if settings.density.as_deref() == Some("compact") {
+                    24.0
+                } else {
+                    Theme::ROW_HEIGHT
+                },
+                ..TableState::default()
             },
             detail: DetailState {
                 tab: DetailTab::Describe,
@@ -131,6 +159,8 @@ impl RusticlensApp {
                 events: String::new(),
                 metrics: String::new(),
                 resource_name: String::new(),
+                metrics_cpu: Vec::new(),
+                metrics_mem: Vec::new(),
             },
             detail_search: DetailSearchState::default(),
             snapshots: HashMap::new(),
@@ -159,6 +189,9 @@ impl RusticlensApp {
             bottom_height_user_set: settings.bottom_panel_height.is_some(),
             palette_open: false,
             palette_query: String::new(),
+            shortcuts_open: false,
+            toasts: Vec::new(),
+            last_window_rect: None,
             row_count: 0,
             log_panel: LogPanelState::default(),
             detail_tab: DetailTab::Describe,
@@ -200,6 +233,7 @@ impl RusticlensApp {
                         || self.status_message.starts_with("Connecting")
                     {
                         self.status_message = "Refresh complete".into();
+                        self.push_toast(ToastSeverity::Info, "Refresh complete");
                     }
                 }
                 BackendEvent::Connected {
@@ -286,6 +320,7 @@ impl RusticlensApp {
                     }
                 }
                 BackendEvent::MetricsLoaded { text } => {
+                    crate::ui::detail_panel::record_metrics_sample(&mut self.detail, &text);
                     self.detail.metrics = text;
                 }
                 BackendEvent::LogLine { tab_id, line } => {
@@ -365,6 +400,7 @@ impl RusticlensApp {
                     self.embedded_terminal.running = false;
                 }
                 BackendEvent::Error(msg) => {
+                    self.push_toast(ToastSeverity::Error, msg.clone());
                     self.error_message = Some(msg);
                     self.connecting = false;
                     self.exclusive_busy = false;
@@ -427,10 +463,7 @@ impl RusticlensApp {
 
     /// Local and remote ports for port-forward (from Service spec when available).
     fn port_forward_ports_for_selection(&self) -> (u16, u16) {
-        let Some(idx) = self.table.selected else {
-            return (8080, 80);
-        };
-        let Some(row) = self.current_rows().get(idx) else {
+        let Some(row) = self.table.selected_row(self.current_rows()) else {
             return (8080, 80);
         };
         if let Some(&remote) = row.service_ports.first() {
@@ -589,6 +622,24 @@ impl RusticlensApp {
             kind: self.sidebar.selected_kind,
             container: self.selected_container.clone(),
         });
+    }
+
+    fn toggle_density(&mut self) {
+        self.table.row_height = if self.table.row_height < Theme::ROW_HEIGHT {
+            Theme::ROW_HEIGHT
+        } else {
+            24.0
+        };
+        let mut settings = rl_core::load_settings();
+        settings.density = Some(
+            if self.table.row_height < Theme::ROW_HEIGHT {
+                "compact"
+            } else {
+                "comfortable"
+            }
+            .to_owned(),
+        );
+        let _ = rl_core::save_settings(&settings);
     }
 
     fn persist_pinned_contexts(&self) {
@@ -807,7 +858,8 @@ impl RusticlensApp {
         row_idx: usize,
         action: RowContextAction,
     ) {
-        self.table.selected = Some(row_idx);
+        let key = self.current_rows().get(row_idx).map(RowKey::of);
+        self.table.selected = key;
         match action {
             RowContextAction::Logs { container } => {
                 if let Some(name) = self.selected_name() {
@@ -952,6 +1004,10 @@ impl RusticlensApp {
                 command: PaletteCommand::Metrics,
             },
             PaletteAction {
+                label: "Show keyboard shortcuts".into(),
+                command: PaletteCommand::ShowShortcuts,
+            },
+            PaletteAction {
                 label: "Delete selected".into(),
                 command: PaletteCommand::Delete,
             },
@@ -1092,6 +1148,9 @@ impl RusticlensApp {
             PaletteCommand::ClusterSettings => {
                 self.settings_dialog.open_from_settings();
             }
+            PaletteCommand::ShowShortcuts => {
+                self.shortcuts_open = true;
+            }
         }
         self.palette_open = false;
         self.palette_query.clear();
@@ -1189,6 +1248,24 @@ impl RusticlensApp {
             self.detail_search.open();
         }
 
+        if self.shortcuts_open {
+            if ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape)
+                    || i.key_pressed(egui::Key::Questionmark)
+                    || i.key_pressed(egui::Key::F1)
+            }) {
+                self.shortcuts_open = false;
+            }
+            return;
+        }
+
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(egui::Key::Questionmark) || i.key_pressed(egui::Key::F1))
+        {
+            self.shortcuts_open = true;
+            return;
+        }
+
         if self.palette_open {
             return;
         }
@@ -1251,11 +1328,104 @@ impl RusticlensApp {
             self.palette_open = false;
         }
     }
+
+    fn push_toast(&mut self, severity: ToastSeverity, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(existing) = self
+            .toasts
+            .iter_mut()
+            .find(|toast| toast.text == text && toast.severity == severity)
+        {
+            existing.born = std::time::Instant::now();
+            return;
+        }
+        self.toasts.push(Toast {
+            text,
+            severity,
+            born: std::time::Instant::now(),
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn show_toasts(&mut self, ctx: &egui::Context) {
+        self.toasts
+            .retain(|toast| toast.born.elapsed() < toast.ttl());
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("toasts"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                for toast in &self.toasts {
+                    let color = match toast.severity {
+                        ToastSeverity::Info => Theme::ACCENT,
+                        ToastSeverity::Error => Theme::ERROR,
+                    };
+                    egui::Frame::new()
+                        .fill(Theme::PANEL)
+                        .stroke(egui::Stroke::new(1.0_f32, color))
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.set_max_width(360.0);
+                            ui.label(egui::RichText::new(&toast.text).color(Theme::TEXT));
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    fn show_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                let rows = [
+                    ("Ctrl+K", "Command palette"),
+                    ("Ctrl+F", "Search the detail panel"),
+                    ("R", "Refresh watches"),
+                    ("D", "Describe selected"),
+                    ("E", "Events for selected"),
+                    ("L", "Logs for selected pod"),
+                    ("/", "Search the active log tab"),
+                    ("?", "This help"),
+                    ("Esc", "Close panel / dialog"),
+                ];
+                egui::Grid::new("shortcut_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        for (key, action) in rows {
+                            ui.label(
+                                egui::RichText::new(key)
+                                    .strong()
+                                    .monospace()
+                                    .color(Theme::ACCENT),
+                            );
+                            ui.label(action);
+                            ui.end_row();
+                        }
+                    });
+            });
+        if !open {
+            self.shortcuts_open = false;
+        }
+    }
 }
 
 impl eframe::App for RusticlensApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         Theme::apply_mode(ctx, self.theme_mode);
+        self.last_window_rect = ctx.input(|i| i.viewport().inner_rect);
         self.process_events();
         self.handle_keyboard(ctx);
         self.show_scale_dialog(ctx);
@@ -1267,37 +1437,97 @@ impl eframe::App for RusticlensApp {
         }
         self.show_palette(ctx);
 
-        egui::TopBottomPanel::top("cluster_tabs")
-            .frame(egui::Frame::new().fill(Theme::PANEL).inner_margin(4.0))
+        let has_forwards = !self.port_forwards.is_empty();
+        egui::TopBottomPanel::top("title_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Theme::HOTBAR)
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
+            )
             .show(ctx, |ui| {
-                let contexts = self.contexts.clone();
-                let tab_action = cluster_tabs::show(
-                    ui,
-                    &self.cluster_tabs,
-                    &self.active_context,
-                    &contexts,
-                    &mut self.cluster_tab_picker_open,
-                );
-                self.apply_cluster_tab_action(tab_action);
-
-                if !self.port_forwards.is_empty() {
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(Theme::ACCENT_ACTIVE_BG)
+                        .corner_radius(egui::CornerRadius::same(5))
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("R")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Theme::ACCENT),
+                            );
+                        });
+                    ui.label(
+                        egui::RichText::new("rusticlens")
+                            .size(12.0)
+                            .strong()
+                            .color(Theme::TEXT_BRIGHT),
+                    );
+                    ui.add_space(4.0);
                     ui.separator();
-                    ui.horizontal_wrapped(|ui| {
+
+                    let contexts = self.contexts.clone();
+                    let tab_action = cluster_tabs::show(
+                        ui,
+                        &self.cluster_tabs,
+                        &self.active_context,
+                        &contexts,
+                        &mut self.cluster_tab_picker_open,
+                    );
+                    self.apply_cluster_tab_action(tab_action);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::ui::icons::button(
+                            ui,
+                            crate::ui::icons::Icon::Settings,
+                            "Settings",
+                        )
+                        .clicked()
+                        {
+                            self.settings_dialog.open_from_settings();
+                        }
+                        if crate::ui::icons::button(
+                            ui,
+                            crate::ui::icons::Icon::Search,
+                            "Command palette (Ctrl+K)",
+                        )
+                        .clicked()
+                        {
+                            self.palette_open = true;
+                        }
+                        ui.add_space(2.0);
                         ui.label(
-                            egui::RichText::new("Forwards:")
-                                .small()
+                            egui::RichText::new(format!(
+                                "{} · {}",
+                                short_context_label(&self.active_context),
+                                self.active_namespace
+                            ))
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                        );
+                    });
+                });
+
+                if has_forwards {
+                    ui.horizontal(|ui| {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("Forwards")
+                                .size(10.0)
                                 .color(Theme::TEXT_MUTED),
                         );
                         let mut stop_id = None;
                         for pf in &self.port_forwards {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "{} → localhost:{}",
+                                    "{} \u{2192} :{}",
                                     pf.label, pf.local_port
                                 ))
-                                .small(),
+                                .size(11.0)
+                                .color(Theme::TEXT),
                             );
-                            if ui.small_button(format!("Stop#{}", pf.id)).clicked() {
+                            if ui.small_button("stop").clicked() {
                                 stop_id = Some(pf.id);
                             }
                         }
@@ -1386,7 +1616,7 @@ impl eframe::App for RusticlensApp {
         egui::SidePanel::left("icon_rail")
             .exact_width(icon_rail::rail_width())
             .resizable(false)
-            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::BG))
+            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::HOTBAR))
             .show(ctx, |ui| {
                 let pinned = self.pinned_contexts.clone();
                 let active = self.active_context.clone();
@@ -1409,7 +1639,7 @@ impl eframe::App for RusticlensApp {
         // Navigation sidebar
         egui::SidePanel::left("sidebar")
             .default_width(210.0)
-            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::PANEL))
+            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(Theme::SIDEBAR))
             .show(ctx, |ui| {
                 let context = self.active_context.clone();
                 let favorites = self.favorites.clone();
@@ -1452,6 +1682,88 @@ impl eframe::App for RusticlensApp {
             self.backend.send(BackendCommand::RefreshList);
             self.persist_settings();
         }
+
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(Theme::STATUS_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(Theme::PANEL_ELEVATED)
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (label, color) = if self.connected {
+                        ("Connected", Theme::SUCCESS)
+                    } else if self.connecting {
+                        ("Connecting", Theme::WARNING)
+                    } else {
+                        ("Disconnected", Theme::ERROR)
+                    };
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, color);
+                    ui.label(
+                        egui::RichText::new(label)
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(&self.active_namespace)
+                            .size(11.0)
+                            .color(Theme::TEXT),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("{} items", self.row_count))
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "rusticlens {}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                        );
+                        ui.separator();
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 16.0;
+                            let compact = self.table.row_height < Theme::ROW_HEIGHT;
+                            let label = if compact {
+                                "Compact rows"
+                            } else {
+                                "Comfortable rows"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .size(10.5)
+                                            .color(Theme::TEXT_MUTED),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Toggle table row density")
+                                .clicked()
+                            {
+                                self.toggle_density();
+                            }
+                        });
+                        ui.separator();
+                        if !self.status_message.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(&self.status_message)
+                                    .size(11.0)
+                                    .color(Theme::TEXT_MUTED),
+                            );
+                        }
+                    });
+                });
+            });
 
         // Bottom panel: streaming logs
         const BOTTOM_PANEL_ID: &str = "bottom_panel";
@@ -1615,7 +1927,7 @@ impl eframe::App for RusticlensApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).fill(Theme::BG))
+            .frame(egui::Frame::central_panel(&ctx.style()).fill(Theme::PANEL))
             .show(ctx, |ui| {
                 if self.connecting && !self.connected {
                     ui.centered_and_justified(|ui| {
@@ -1693,15 +2005,19 @@ impl eframe::App for RusticlensApp {
                 self.row_count = rows.len();
 
                 if let Some(name) = self.pending_favorite_select.take() {
-                    if let Some(idx) = rows.iter().position(|r| r.name == name) {
-                        self.table.selected = Some(idx);
+                    if let Some(key) = rows
+                        .iter()
+                        .find(|r| r.name == name)
+                        .map(crate::ui::resource_table::RowKey::of)
+                    {
+                        self.table.selected = Some(key);
                         self.on_table_selection_changed(kind);
                     }
                 }
 
                 let namespaces = self.namespaces.clone();
                 let namespace = self.active_namespace.clone();
-                let prev_selected = self.table.selected;
+                let prev_selected = self.table.selected.clone();
 
                 let containers = self.containers.clone();
                 let menu_containers_pod = self.menu_containers_pod.clone();
@@ -1751,10 +2067,20 @@ impl eframe::App for RusticlensApp {
                 }
             });
 
+        self.show_shortcuts(ctx);
+        self.show_toasts(ctx);
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(rect) = self.last_window_rect {
+            let mut settings = rl_core::load_settings();
+            settings.window_width = Some(rect.width());
+            settings.window_height = Some(rect.height());
+            settings.window_x = Some(rect.min.x);
+            settings.window_y = Some(rect.min.y);
+            let _ = rl_core::save_settings(&settings);
+        }
         self.persist_settings();
         self.persist_detail_panel_width();
         for pf in self.port_forwards.drain(..) {
@@ -1775,6 +2101,10 @@ fn set_bottom_panel_persisted_height(ctx: &egui::Context, panel_id: egui::Id, he
     ctx.data_mut(|d| {
         d.insert_persisted(panel_id, egui::containers::panel::PanelState { rect });
     });
+}
+
+fn short_context_label(context: &str) -> &str {
+    context.rsplit('/').next().unwrap_or(context)
 }
 
 fn parse_desired_replicas(ready: &str) -> Option<u32> {

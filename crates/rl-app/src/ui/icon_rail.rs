@@ -1,9 +1,9 @@
-use egui::{Align, Layout, ScrollArea, Ui};
+use egui::{vec2, Align2, CornerRadius, Rect, ScrollArea, Sense, Ui};
 
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme::Theme;
 
-const RAIL_WIDTH: f32 = 124.0;
-const LABEL_WIDTH: f32 = 88.0;
+const RAIL_WIDTH: f32 = 56.0;
 
 #[derive(Debug, Default)]
 pub struct IconRailState {
@@ -32,75 +32,48 @@ pub fn show(
 ) -> IconRailAction {
     let mut action = IconRailAction::default();
 
+    ui.add_space(10.0);
     ui.vertical_centered(|ui| {
-        ui.set_width(RAIL_WIDTH - 8.0);
-
-        let home = ui.add(
-            egui::Button::new(
-                egui::RichText::new("Ov")
-                    .size(12.0)
-                    .color(Theme::TEXT_MUTED),
-            )
-            .min_size(egui::vec2(36.0, 28.0)),
-        );
-        if home.clicked() {
+        if icons::rail_button(ui, Icon::Overview, "", false).clicked() {
             action.show_overview = true;
         }
-        home.on_hover_text("Cluster overview");
-
-        ui.add_space(4.0);
-
-        let menu = ui.add(
-            egui::Button::new(
-                egui::RichText::new("Ctx")
-                    .size(11.0)
-                    .color(Theme::TEXT_MUTED),
-            )
-            .min_size(egui::vec2(36.0, 28.0)),
-        );
-        if menu.clicked() {
+        ui.add_space(2.0);
+        if icons::rail_button(ui, Icon::Cluster, "", false).clicked() {
             state.context_menu_open = !state.context_menu_open;
         }
-        menu.on_hover_text("All clusters - browse every kubeconfig context");
-
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-
-        ui.label(
-            egui::RichText::new("Pinned")
-                .small()
-                .color(Theme::TEXT_MUTED),
-        );
-        ui.add_space(4.0);
     });
+
+    ui.add_space(8.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        rect.left()..=rect.right(),
+        rect.center().y,
+        egui::Stroke::new(1.0_f32, Theme::BORDER),
+    );
+    ui.add_space(8.0);
 
     ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.set_width(RAIL_WIDTH - 8.0);
-            if pinned_contexts.is_empty() {
-                ui.label(
-                    egui::RichText::new("No pinned\ncontexts")
-                        .small()
-                        .color(Theme::TEXT_MUTED),
-                );
-            } else {
+            ui.vertical_centered(|ui| {
                 for ctx in pinned_contexts {
-                    show_pinned_context(ui, ctx, active_context, &mut action);
+                    show_pinned_tile(ui, ctx, active_context, &mut action);
+                    ui.add_space(4.0);
                 }
-            }
+            });
         });
 
     ui.add_space(4.0);
-    let add = ui.add(
-        egui::Button::new(egui::RichText::new("+").size(18.0).color(Theme::ACCENT))
-            .min_size(egui::vec2(36.0, 28.0)),
-    );
-    if add.clicked() {
-        state.context_menu_open = true;
-    }
-    add.on_hover_text("Add cluster to pinned list");
+    ui.vertical_centered(|ui| {
+        if icons::rail_button(ui, Icon::Plus, "", false).clicked() {
+            state.context_menu_open = true;
+        }
+        ui.add_space(2.0);
+        if icons::rail_button(ui, Icon::Settings, "", false).clicked() {
+            action.open_settings = true;
+        }
+    });
+    ui.add_space(8.0);
 
     action
 }
@@ -122,7 +95,7 @@ pub fn show_context_menu(
         .open(&mut open)
         .collapsible(false)
         .default_width(360.0)
-        .default_pos(egui::pos2(140.0, 48.0))
+        .default_pos(egui::pos2(64.0, 48.0))
         .show(ctx, |ui| {
             ui.label(
                 egui::RichText::new("Contexts from your kubeconfig")
@@ -168,70 +141,81 @@ pub fn show_context_menu(
     action
 }
 
-fn show_pinned_context(
-    ui: &mut Ui,
-    context: &str,
-    active_context: &str,
-    action: &mut IconRailAction,
-) {
+fn show_pinned_tile(ui: &mut Ui, context: &str, active_context: &str, action: &mut IconRailAction) {
     let active = context == active_context;
-    let labels = context_label_lines(context);
-    let body = labels.join("\n");
-
+    let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 40.0), Sense::click());
     let fill = if active {
         Theme::ACCENT_ACTIVE_BG
+    } else if resp.hovered() {
+        Theme::HOVER
     } else {
-        Theme::PANEL_ELEVATED
+        Theme::SIDEBAR_ACTIVE
     };
-    let text_color = if active {
-        Theme::TEXT
+    ui.painter()
+        .rect_filled(rect.shrink(1.0), CornerRadius::same(Theme::RADIUS_M), fill);
+    if active {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            CornerRadius::same(Theme::RADIUS_M),
+            egui::Stroke::new(1.0_f32, Theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.left_center() + vec2(0.0, -9.0), vec2(2.5, 18.0)),
+            CornerRadius::same(2),
+            Theme::ACCENT,
+        );
+    }
+    let color = if active {
+        Theme::TEXT_BRIGHT
     } else {
         Theme::TEXT_MUTED
     };
-    let border = if active { Theme::ACCENT } else { Theme::BORDER };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        context_initials(context),
+        Theme::font_body(),
+        color,
+    );
 
-    ui.horizontal(|ui| {
-        let switch = ui.add(
-            egui::Button::new(egui::RichText::new(body).size(10.5).color(text_color))
-                .fill(fill)
-                .stroke(egui::Stroke::new(1.0_f32, border))
-                .min_size(egui::vec2(LABEL_WIDTH, 32.0)),
-        );
-
-        if active {
-            let bar = egui::Rect::from_min_size(
-                switch.rect.left_top(),
-                egui::vec2(3.0, switch.rect.height()),
-            );
-            ui.painter().rect_filled(bar, 0.0, Theme::ACCENT);
-        }
-
-        if (switch.clicked() || switch.double_clicked()) && !active {
-            action.switch_to = Some(context.to_string());
-        }
-        switch.on_hover_text(if active {
-            format!("{context}\n(current)")
-        } else {
-            format!("{context}\nClick to switch")
-        });
-
-        if ui
-            .add(
-                egui::Button::new(
-                    egui::RichText::new("x")
-                        .size(14.0)
-                        .strong()
-                        .color(Theme::TEXT_MUTED),
-                )
-                .min_size(egui::vec2(22.0, 22.0))
-                .frame(false),
-            )
-            .on_hover_text("Unpin from rail")
-            .clicked()
-        {
+    if resp.clicked() && !active {
+        action.switch_to = Some(context.to_string());
+    }
+    let resp = resp.on_hover_text(if active {
+        format!("{context}\n(current)")
+    } else {
+        format!("{context}\nClick to switch")
+    });
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.context_menu(|ui| {
+        if ui.button("Unpin from rail").clicked() {
             action.unpin = Some(context.to_string());
+            ui.close_menu();
         }
     });
+}
+
+fn context_initials(context: &str) -> String {
+    let short = context
+        .rsplit_once('/')
+        .map(|(_, tail)| tail)
+        .unwrap_or(context);
+    let mut out = String::new();
+    for part in short.split(['-', '_', '.', ':']) {
+        if let Some(c) = part.chars().next() {
+            out.extend(c.to_uppercase());
+        }
+        if out.chars().count() >= 2 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        out.push_str(&short.chars().take(1).collect::<String>().to_uppercase());
+    }
+    out
 }
 
 fn show_catalog_row(
@@ -254,7 +238,7 @@ fn show_catalog_row(
             action.show_overview = false;
         }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pinned {
                 if ui.small_button("Unpin").clicked() {
                     action.unpin = Some(context.to_string());
@@ -269,7 +253,9 @@ fn show_catalog_row(
     });
 }
 
-/// Build 1–3 short lines for the narrow rail, preferring the most specific suffix.
+/// Build 1–3 short lines for a narrow label. Kept for callers/tests that need a
+/// wrapped context name rather than the 2-letter initials tile.
+#[allow(dead_code)]
 pub fn context_label_lines(name: &str) -> Vec<String> {
     const MAX_LINE: usize = 13;
     const MAX_LINES: usize = 3;
@@ -337,5 +323,11 @@ mod tests {
         let lines = context_label_lines("teleport-v2.example.net-tke-rumah123-dev");
         assert!(!lines.is_empty());
         assert!(lines.join("-").contains("rumah123"));
+    }
+
+    #[test]
+    fn initials_take_two_segments() {
+        assert_eq!(context_initials("prod-cluster"), "PC");
+        assert_eq!(context_initials("a/b/dev"), "D");
     }
 }

@@ -1,6 +1,7 @@
 use egui::{Align, Label, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::ui::theme::Theme;
+use crate::ui::widgets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
@@ -15,6 +16,10 @@ pub struct DetailState {
     pub events: String,
     pub metrics: String,
     pub resource_name: String,
+    /// Rolling namespace totals sampled from the Metrics tab (millicores).
+    pub metrics_cpu: Vec<f32>,
+    /// Rolling namespace totals sampled from the Metrics tab (MiB).
+    pub metrics_mem: Vec<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +35,8 @@ impl DetailState {
         self.events.clear();
         self.metrics.clear();
         self.resource_name.clear();
+        self.metrics_cpu.clear();
+        self.metrics_mem.clear();
     }
 
     fn active_text(&self) -> &str {
@@ -42,6 +49,132 @@ impl DetailState {
 
     fn supports_search(&self) -> bool {
         matches!(self.tab, DetailTab::Describe | DetailTab::Events)
+    }
+}
+
+/// Append namespace CPU/memory totals parsed from the Metrics text.
+pub fn record_metrics_sample(state: &mut DetailState, text: &str) {
+    let mut cpu = 0.0f64;
+    let mut mem = 0.0f64;
+    let mut seen = false;
+    for line in text.lines() {
+        if let Some((_, rest)) = line.split_once("CPU: ") {
+            if let Some(value) = rest.split_whitespace().next() {
+                if let Some(v) = parse_cpu_millis(value) {
+                    cpu += v;
+                    seen = true;
+                }
+            }
+        }
+        if let Some((_, rest)) = line.split_once("MEM: ") {
+            if let Some(value) = rest.split_whitespace().next() {
+                if let Some(v) = parse_mem_mib(value) {
+                    mem += v;
+                    seen = true;
+                }
+            }
+        }
+    }
+    if !seen {
+        return;
+    }
+    const MAX_SAMPLES: usize = 120;
+    state.metrics_cpu.push(cpu as f32);
+    state.metrics_mem.push(mem as f32);
+    if state.metrics_cpu.len() > MAX_SAMPLES {
+        state.metrics_cpu.remove(0);
+    }
+    if state.metrics_mem.len() > MAX_SAMPLES {
+        state.metrics_mem.remove(0);
+    }
+}
+
+fn parse_cpu_millis(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (value, scale) = match text.chars().last()? {
+        'n' => (&text[..text.len() - 1], 1e-6),
+        'u' => (&text[..text.len() - 1], 1e-3),
+        'm' => (&text[..text.len() - 1], 1.0),
+        _ => (text, 1000.0),
+    };
+    value.parse::<f64>().ok().map(|v| v * scale)
+}
+
+fn parse_mem_mib(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let units = [
+        ("Ti", 1024.0 * 1024.0),
+        ("Gi", 1024.0),
+        ("Mi", 1.0),
+        ("Ki", 1.0 / 1024.0),
+        ("T", 1.0e6),
+        ("G", 1.0e3),
+        ("M", 1.0),
+        ("K", 1.0e-3),
+    ];
+    for (suffix, scale) in units {
+        if let Some(value) = text.strip_suffix(suffix) {
+            return value.parse::<f64>().ok().map(|v| v * scale);
+        }
+    }
+    text.parse::<f64>()
+        .ok()
+        .map(|bytes| bytes / (1024.0 * 1024.0))
+}
+
+fn metrics_charts(ui: &mut egui::Ui, state: &DetailState) {
+    if state.metrics_cpu.is_empty() && state.metrics_mem.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let cpu_now = state.metrics_cpu.last().copied().unwrap_or(0.0);
+        let mem_now = state.metrics_mem.last().copied().unwrap_or(0.0);
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(format!("CPU {cpu_now:.0}m"))
+                    .small()
+                    .color(Theme::TEXT_MUTED),
+            );
+            sparkline(ui, &state.metrics_cpu, Theme::ACCENT, 34.0);
+        });
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Memory {mem_now:.0} MiB"))
+                    .small()
+                    .color(Theme::TEXT_MUTED),
+            );
+            sparkline(ui, &state.metrics_mem, Theme::LINK, 34.0);
+        });
+    });
+    ui.add_space(4.0);
+}
+
+fn sparkline(ui: &mut egui::Ui, values: &[f32], color: egui::Color32, height: f32) {
+    let width = ui.available_width().clamp(80.0, 260.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, Theme::LOG_BG);
+    if values.is_empty() {
+        return;
+    }
+    let max = values.iter().copied().fold(0.0f32, f32::max).max(1.0);
+    let last = values.len().saturating_sub(1).max(1) as f32;
+    let points: Vec<egui::Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let x = egui::lerp(rect.left()..=rect.right(), i as f32 / last);
+            let y = egui::lerp(
+                rect.bottom()..=rect.top() + 2.0,
+                (value / max).clamp(0.0, 1.0) * 0.9,
+            );
+            egui::pos2(x, y)
+        })
+        .collect();
+    if points.len() == 1 {
+        painter.circle_filled(points[0], 2.0, color);
+    } else {
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
     }
 }
 
@@ -65,12 +198,19 @@ pub fn show_header(
     let mut close = false;
     ui.horizontal(|ui| {
         if !resource_name.is_empty() {
-            ui.label(
-                egui::RichText::new(resource_name)
-                    .strong()
-                    .color(Theme::ACCENT),
-            );
-            ui.separator();
+            egui::Frame::new()
+                .fill(Theme::ACCENT_ACTIVE_BG)
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(resource_name)
+                            .size(12.0)
+                            .strong()
+                            .color(Theme::ACCENT),
+                    );
+                });
+            ui.add_space(4.0);
         }
         tab_btn(ui, active, DetailTab::Describe, "Describe");
         tab_btn(ui, active, DetailTab::Events, "Events");
@@ -98,6 +238,7 @@ pub fn show_header(
             }
         });
     });
+    ui.add_space(4.0);
     ui.separator();
     close
 }
@@ -122,6 +263,10 @@ pub fn show_content(ui: &mut Ui, state: &mut DetailState, search: &mut DetailSea
             return;
         }
 
+        if state.tab == DetailTab::Metrics {
+            metrics_charts(ui, state);
+        }
+
         let mut scroll_to_match = false;
         if state.supports_search() {
             scroll_to_match = show_search_bar(ui, text, search);
@@ -139,7 +284,7 @@ pub fn show_content(ui: &mut Ui, state: &mut DetailState, search: &mut DetailSea
             .max_height(scroll_height)
             .show(ui, |ui| {
                 if search.query.is_empty() || !state.supports_search() {
-                    selectable_readonly_text(ui, text);
+                    selectable_text(ui, text, state.tab == DetailTab::Describe);
                     return;
                 }
 
@@ -326,25 +471,131 @@ fn render_line_with_highlights(
 }
 
 /// Read-only multiline text that supports click-drag selection and Ctrl+C copy.
-fn selectable_readonly_text(ui: &mut Ui, text: &str) {
+/// Read-only text with optional YAML key/comment tinting. Selection and copy
+/// still work; writes go to a throwaway buffer so the view stays read-only.
+fn selectable_text(ui: &mut Ui, text: &str, tint_yaml: bool) {
     let mut buffer = text;
+    let mut layouter = |ui: &Ui, layout_text: &str, wrap_width: f32| {
+        let mut job = if tint_yaml {
+            yaml_layout_job(layout_text)
+        } else {
+            plain_layout_job(layout_text)
+        };
+        job.wrap.max_width = wrap_width;
+        ui.fonts(|fonts| fonts.layout_job(job))
+    };
     ui.add(
         TextEdit::multiline(&mut buffer)
             .font(egui::TextStyle::Monospace)
             .desired_width(f32::INFINITY)
             .interactive(true)
-            .frame(false),
+            .frame(false)
+            .layouter(&mut layouter),
     );
 }
 
+fn text_format(color: egui::Color32) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: egui::FontId::monospace(12.5),
+        color,
+        ..Default::default()
+    }
+}
+
+fn plain_layout_job(text: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(text, 0.0, text_format(Theme::TEXT));
+    job
+}
+
+/// Colour YAML keys and comments. Cheap line scan, good enough for a detail
+/// pane; no full YAML parse.
+fn yaml_layout_job(text: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for raw in text.split_inclusive('\n') {
+        let (body, newline) = match raw.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (raw, ""),
+        };
+        let trimmed = body.trim_start();
+        if trimmed.starts_with('#') {
+            job.append(raw, 0.0, text_format(Theme::TEXT_MUTED));
+            continue;
+        }
+        match body.split_once(':') {
+            Some((key, value))
+                if !key.ends_with("http") && !key.ends_with("https") && !key.ends_with('"') =>
+            {
+                job.append(key, 0.0, text_format(Theme::ACCENT));
+                job.append(":", 0.0, text_format(Theme::TEXT_MUTED));
+                job.append(&format!("{value}{newline}"), 0.0, text_format(Theme::TEXT));
+            }
+            _ => job.append(raw, 0.0, text_format(Theme::TEXT)),
+        }
+    }
+    job
+}
+
 fn tab_btn(ui: &mut Ui, active: &mut DetailTab, tab: DetailTab, label: &str) {
-    let selected = *active == tab;
-    let text = if selected {
-        egui::RichText::new(label).color(Theme::ACCENT)
-    } else {
-        egui::RichText::new(label).color(Theme::TEXT_MUTED)
-    };
-    if ui.add(egui::Button::new(text).frame(false)).clicked() {
+    if widgets::tab(ui, *active == tab, label) {
         *active = tab;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> DetailState {
+        DetailState {
+            tab: DetailTab::Metrics,
+            yaml: String::new(),
+            events: String::new(),
+            metrics: String::new(),
+            resource_name: String::new(),
+            metrics_cpu: Vec::new(),
+            metrics_mem: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parses_cpu_quantities_to_millicores() {
+        assert_eq!(parse_cpu_millis("150m"), Some(150.0));
+        assert_eq!(parse_cpu_millis("1"), Some(1000.0));
+        assert_eq!(parse_cpu_millis("2500u"), Some(2.5));
+        assert_eq!(parse_cpu_millis("bogus"), None);
+    }
+
+    #[test]
+    fn parses_memory_quantities_to_mib() {
+        assert_eq!(parse_mem_mib("128Mi"), Some(128.0));
+        assert_eq!(parse_mem_mib("1Gi"), Some(1024.0));
+        assert_eq!(parse_mem_mib("1048576"), Some(1.0));
+        assert_eq!(parse_mem_mib("nope"), None);
+    }
+
+    #[test]
+    fn record_sums_all_pod_lines() {
+        let mut detail = state();
+        let text = "pod-a  CPU: 100m  MEM: 64Mi\npod-b  CPU: 50m  MEM: 32Mi\n";
+        record_metrics_sample(&mut detail, text);
+        assert_eq!(detail.metrics_cpu, vec![150.0]);
+        assert_eq!(detail.metrics_mem, vec![96.0]);
+    }
+
+    #[test]
+    fn record_ignores_text_without_metrics() {
+        let mut detail = state();
+        record_metrics_sample(&mut detail, "No metrics available");
+        assert!(detail.metrics_cpu.is_empty());
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut detail = state();
+        for _ in 0..200 {
+            record_metrics_sample(&mut detail, "pod  CPU: 1m  MEM: 1Mi");
+        }
+        assert_eq!(detail.metrics_cpu.len(), 120);
     }
 }

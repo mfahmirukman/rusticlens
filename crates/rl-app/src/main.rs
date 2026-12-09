@@ -23,10 +23,19 @@ fn main() -> eframe::Result<()> {
 
     let backend = backend::spawn_backend();
 
+    let settings = rl_core::load_settings();
+    let size = [
+        settings.window_width.unwrap_or(1400.0),
+        settings.window_height.unwrap_or(900.0),
+    ];
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(size)
+        .with_title("rusticlens");
+    if let (Some(x), Some(y)) = (settings.window_x, settings.window_y) {
+        viewport = viewport.with_position([x, y]);
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 900.0])
-            .with_title("rusticlens"),
+        viewport,
         ..Default::default()
     };
 

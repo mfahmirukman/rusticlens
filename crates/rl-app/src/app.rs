@@ -20,7 +20,7 @@ use crate::ui::embedded_terminal::{self, EmbeddedTerminalAction, EmbeddedTermina
 use crate::ui::icon_rail::{self, IconRailAction, IconRailState};
 use crate::ui::log_panel::{show_tab_bar, show_tab_content, LogPanelState};
 use crate::ui::log_tabs::LogTabsState;
-use crate::ui::resource_table::{RowContextAction, TableState};
+use crate::ui::resource_table::{RowContextAction, RowKey, TableState};
 use crate::ui::settings_dialog::{self, SettingsDialogState};
 use crate::ui::sidebar::SidebarState;
 use crate::ui::theme::{Theme, ThemeMode};
@@ -52,6 +52,28 @@ enum PaletteCommand {
     ToggleTheme,
     ApplyYaml,
     ClusterSettings,
+    ShowShortcuts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastSeverity {
+    Info,
+    Error,
+}
+
+struct Toast {
+    text: String,
+    severity: ToastSeverity,
+    born: std::time::Instant,
+}
+
+impl Toast {
+    fn ttl(&self) -> std::time::Duration {
+        match self.severity {
+            ToastSeverity::Info => std::time::Duration::from_secs(6),
+            ToastSeverity::Error => std::time::Duration::from_secs(12),
+        }
+    }
 }
 
 pub struct RusticlensApp {
@@ -87,6 +109,9 @@ pub struct RusticlensApp {
     bottom_height_user_set: bool,
     palette_open: bool,
     palette_query: String,
+    shortcuts_open: bool,
+    toasts: Vec<Toast>,
+    last_window_rect: Option<egui::Rect>,
     row_count: usize,
     log_panel: LogPanelState,
     detail_tab: DetailTab,
@@ -124,6 +149,7 @@ impl RusticlensApp {
                 selected: None,
                 checked: std::collections::HashSet::new(),
                 filter: String::new(),
+                sort: Default::default(),
             },
             detail: DetailState {
                 tab: DetailTab::Describe,
@@ -131,6 +157,8 @@ impl RusticlensApp {
                 events: String::new(),
                 metrics: String::new(),
                 resource_name: String::new(),
+                metrics_cpu: Vec::new(),
+                metrics_mem: Vec::new(),
             },
             detail_search: DetailSearchState::default(),
             snapshots: HashMap::new(),
@@ -159,6 +187,9 @@ impl RusticlensApp {
             bottom_height_user_set: settings.bottom_panel_height.is_some(),
             palette_open: false,
             palette_query: String::new(),
+            shortcuts_open: false,
+            toasts: Vec::new(),
+            last_window_rect: None,
             row_count: 0,
             log_panel: LogPanelState::default(),
             detail_tab: DetailTab::Describe,
@@ -200,6 +231,7 @@ impl RusticlensApp {
                         || self.status_message.starts_with("Connecting")
                     {
                         self.status_message = "Refresh complete".into();
+                        self.push_toast(ToastSeverity::Info, "Refresh complete");
                     }
                 }
                 BackendEvent::Connected {
@@ -286,6 +318,7 @@ impl RusticlensApp {
                     }
                 }
                 BackendEvent::MetricsLoaded { text } => {
+                    crate::ui::detail_panel::record_metrics_sample(&mut self.detail, &text);
                     self.detail.metrics = text;
                 }
                 BackendEvent::LogLine { tab_id, line } => {
@@ -365,6 +398,7 @@ impl RusticlensApp {
                     self.embedded_terminal.running = false;
                 }
                 BackendEvent::Error(msg) => {
+                    self.push_toast(ToastSeverity::Error, msg.clone());
                     self.error_message = Some(msg);
                     self.connecting = false;
                     self.exclusive_busy = false;
@@ -427,10 +461,7 @@ impl RusticlensApp {
 
     /// Local and remote ports for port-forward (from Service spec when available).
     fn port_forward_ports_for_selection(&self) -> (u16, u16) {
-        let Some(idx) = self.table.selected else {
-            return (8080, 80);
-        };
-        let Some(row) = self.current_rows().get(idx) else {
+        let Some(row) = self.table.selected_row(self.current_rows()) else {
             return (8080, 80);
         };
         if let Some(&remote) = row.service_ports.first() {
@@ -807,7 +838,8 @@ impl RusticlensApp {
         row_idx: usize,
         action: RowContextAction,
     ) {
-        self.table.selected = Some(row_idx);
+        let key = self.current_rows().get(row_idx).map(RowKey::of);
+        self.table.selected = key;
         match action {
             RowContextAction::Logs { container } => {
                 if let Some(name) = self.selected_name() {
@@ -952,6 +984,10 @@ impl RusticlensApp {
                 command: PaletteCommand::Metrics,
             },
             PaletteAction {
+                label: "Show keyboard shortcuts".into(),
+                command: PaletteCommand::ShowShortcuts,
+            },
+            PaletteAction {
                 label: "Delete selected".into(),
                 command: PaletteCommand::Delete,
             },
@@ -1092,6 +1128,9 @@ impl RusticlensApp {
             PaletteCommand::ClusterSettings => {
                 self.settings_dialog.open_from_settings();
             }
+            PaletteCommand::ShowShortcuts => {
+                self.shortcuts_open = true;
+            }
         }
         self.palette_open = false;
         self.palette_query.clear();
@@ -1189,6 +1228,24 @@ impl RusticlensApp {
             self.detail_search.open();
         }
 
+        if self.shortcuts_open {
+            if ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape)
+                    || i.key_pressed(egui::Key::Questionmark)
+                    || i.key_pressed(egui::Key::F1)
+            }) {
+                self.shortcuts_open = false;
+            }
+            return;
+        }
+
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(egui::Key::Questionmark) || i.key_pressed(egui::Key::F1))
+        {
+            self.shortcuts_open = true;
+            return;
+        }
+
         if self.palette_open {
             return;
         }
@@ -1251,11 +1308,104 @@ impl RusticlensApp {
             self.palette_open = false;
         }
     }
+
+    fn push_toast(&mut self, severity: ToastSeverity, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(existing) = self
+            .toasts
+            .iter_mut()
+            .find(|toast| toast.text == text && toast.severity == severity)
+        {
+            existing.born = std::time::Instant::now();
+            return;
+        }
+        self.toasts.push(Toast {
+            text,
+            severity,
+            born: std::time::Instant::now(),
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn show_toasts(&mut self, ctx: &egui::Context) {
+        self.toasts
+            .retain(|toast| toast.born.elapsed() < toast.ttl());
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("toasts"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                for toast in &self.toasts {
+                    let color = match toast.severity {
+                        ToastSeverity::Info => Theme::ACCENT,
+                        ToastSeverity::Error => Theme::ERROR,
+                    };
+                    egui::Frame::new()
+                        .fill(Theme::PANEL)
+                        .stroke(egui::Stroke::new(1.0_f32, color))
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.set_max_width(360.0);
+                            ui.label(egui::RichText::new(&toast.text).color(Theme::TEXT));
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    fn show_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                let rows = [
+                    ("Ctrl+K", "Command palette"),
+                    ("Ctrl+F", "Search the detail panel"),
+                    ("R", "Refresh watches"),
+                    ("D", "Describe selected"),
+                    ("E", "Events for selected"),
+                    ("L", "Logs for selected pod"),
+                    ("/", "Search the active log tab"),
+                    ("?", "This help"),
+                    ("Esc", "Close panel / dialog"),
+                ];
+                egui::Grid::new("shortcut_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        for (key, action) in rows {
+                            ui.label(
+                                egui::RichText::new(key)
+                                    .strong()
+                                    .monospace()
+                                    .color(Theme::ACCENT),
+                            );
+                            ui.label(action);
+                            ui.end_row();
+                        }
+                    });
+            });
+        if !open {
+            self.shortcuts_open = false;
+        }
+    }
 }
 
 impl eframe::App for RusticlensApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         Theme::apply_mode(ctx, self.theme_mode);
+        self.last_window_rect = ctx.input(|i| i.viewport().inner_rect);
         self.process_events();
         self.handle_keyboard(ctx);
         self.show_scale_dialog(ctx);
@@ -1693,15 +1843,19 @@ impl eframe::App for RusticlensApp {
                 self.row_count = rows.len();
 
                 if let Some(name) = self.pending_favorite_select.take() {
-                    if let Some(idx) = rows.iter().position(|r| r.name == name) {
-                        self.table.selected = Some(idx);
+                    if let Some(key) = rows
+                        .iter()
+                        .find(|r| r.name == name)
+                        .map(crate::ui::resource_table::RowKey::of)
+                    {
+                        self.table.selected = Some(key);
                         self.on_table_selection_changed(kind);
                     }
                 }
 
                 let namespaces = self.namespaces.clone();
                 let namespace = self.active_namespace.clone();
-                let prev_selected = self.table.selected;
+                let prev_selected = self.table.selected.clone();
 
                 let containers = self.containers.clone();
                 let menu_containers_pod = self.menu_containers_pod.clone();
@@ -1751,10 +1905,20 @@ impl eframe::App for RusticlensApp {
                 }
             });
 
+        self.show_shortcuts(ctx);
+        self.show_toasts(ctx);
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(rect) = self.last_window_rect {
+            let mut settings = rl_core::load_settings();
+            settings.window_width = Some(rect.width());
+            settings.window_height = Some(rect.height());
+            settings.window_x = Some(rect.min.x);
+            settings.window_y = Some(rect.min.y);
+            let _ = rl_core::save_settings(&settings);
+        }
         self.persist_settings();
         self.persist_detail_panel_width();
         for pf in self.port_forwards.drain(..) {

@@ -15,6 +15,10 @@ pub struct DetailState {
     pub events: String,
     pub metrics: String,
     pub resource_name: String,
+    /// Rolling namespace totals sampled from the Metrics tab (millicores).
+    pub metrics_cpu: Vec<f32>,
+    /// Rolling namespace totals sampled from the Metrics tab (MiB).
+    pub metrics_mem: Vec<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +34,8 @@ impl DetailState {
         self.events.clear();
         self.metrics.clear();
         self.resource_name.clear();
+        self.metrics_cpu.clear();
+        self.metrics_mem.clear();
     }
 
     fn active_text(&self) -> &str {
@@ -42,6 +48,132 @@ impl DetailState {
 
     fn supports_search(&self) -> bool {
         matches!(self.tab, DetailTab::Describe | DetailTab::Events)
+    }
+}
+
+/// Append namespace CPU/memory totals parsed from the Metrics text.
+pub fn record_metrics_sample(state: &mut DetailState, text: &str) {
+    let mut cpu = 0.0f64;
+    let mut mem = 0.0f64;
+    let mut seen = false;
+    for line in text.lines() {
+        if let Some((_, rest)) = line.split_once("CPU: ") {
+            if let Some(value) = rest.split_whitespace().next() {
+                if let Some(v) = parse_cpu_millis(value) {
+                    cpu += v;
+                    seen = true;
+                }
+            }
+        }
+        if let Some((_, rest)) = line.split_once("MEM: ") {
+            if let Some(value) = rest.split_whitespace().next() {
+                if let Some(v) = parse_mem_mib(value) {
+                    mem += v;
+                    seen = true;
+                }
+            }
+        }
+    }
+    if !seen {
+        return;
+    }
+    const MAX_SAMPLES: usize = 120;
+    state.metrics_cpu.push(cpu as f32);
+    state.metrics_mem.push(mem as f32);
+    if state.metrics_cpu.len() > MAX_SAMPLES {
+        state.metrics_cpu.remove(0);
+    }
+    if state.metrics_mem.len() > MAX_SAMPLES {
+        state.metrics_mem.remove(0);
+    }
+}
+
+fn parse_cpu_millis(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (value, scale) = match text.chars().last()? {
+        'n' => (&text[..text.len() - 1], 1e-6),
+        'u' => (&text[..text.len() - 1], 1e-3),
+        'm' => (&text[..text.len() - 1], 1.0),
+        _ => (text, 1000.0),
+    };
+    value.parse::<f64>().ok().map(|v| v * scale)
+}
+
+fn parse_mem_mib(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let units = [
+        ("Ti", 1024.0 * 1024.0),
+        ("Gi", 1024.0),
+        ("Mi", 1.0),
+        ("Ki", 1.0 / 1024.0),
+        ("T", 1.0e6),
+        ("G", 1.0e3),
+        ("M", 1.0),
+        ("K", 1.0e-3),
+    ];
+    for (suffix, scale) in units {
+        if let Some(value) = text.strip_suffix(suffix) {
+            return value.parse::<f64>().ok().map(|v| v * scale);
+        }
+    }
+    text.parse::<f64>()
+        .ok()
+        .map(|bytes| bytes / (1024.0 * 1024.0))
+}
+
+fn metrics_charts(ui: &mut egui::Ui, state: &DetailState) {
+    if state.metrics_cpu.is_empty() && state.metrics_mem.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let cpu_now = state.metrics_cpu.last().copied().unwrap_or(0.0);
+        let mem_now = state.metrics_mem.last().copied().unwrap_or(0.0);
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(format!("CPU {cpu_now:.0}m"))
+                    .small()
+                    .color(Theme::TEXT_MUTED),
+            );
+            sparkline(ui, &state.metrics_cpu, Theme::ACCENT, 34.0);
+        });
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Memory {mem_now:.0} MiB"))
+                    .small()
+                    .color(Theme::TEXT_MUTED),
+            );
+            sparkline(ui, &state.metrics_mem, Theme::LINK, 34.0);
+        });
+    });
+    ui.add_space(4.0);
+}
+
+fn sparkline(ui: &mut egui::Ui, values: &[f32], color: egui::Color32, height: f32) {
+    let width = ui.available_width().clamp(80.0, 260.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, Theme::LOG_BG);
+    if values.is_empty() {
+        return;
+    }
+    let max = values.iter().copied().fold(0.0f32, f32::max).max(1.0);
+    let last = values.len().saturating_sub(1).max(1) as f32;
+    let points: Vec<egui::Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let x = egui::lerp(rect.left()..=rect.right(), i as f32 / last);
+            let y = egui::lerp(
+                rect.bottom()..=rect.top() + 2.0,
+                (value / max).clamp(0.0, 1.0) * 0.9,
+            );
+            egui::pos2(x, y)
+        })
+        .collect();
+    if points.len() == 1 {
+        painter.circle_filled(points[0], 2.0, color);
+    } else {
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5_f32, color)));
     }
 }
 
@@ -120,6 +252,10 @@ pub fn show_content(ui: &mut Ui, state: &mut DetailState, search: &mut DetailSea
         if text.is_empty() {
             ui.label(egui::RichText::new(empty_hint).color(Theme::TEXT_MUTED));
             return;
+        }
+
+        if state.tab == DetailTab::Metrics {
+            metrics_charts(ui, state);
         }
 
         let mut scroll_to_match = false;
@@ -346,5 +482,63 @@ fn tab_btn(ui: &mut Ui, active: &mut DetailTab, tab: DetailTab, label: &str) {
     };
     if ui.add(egui::Button::new(text).frame(false)).clicked() {
         *active = tab;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> DetailState {
+        DetailState {
+            tab: DetailTab::Metrics,
+            yaml: String::new(),
+            events: String::new(),
+            metrics: String::new(),
+            resource_name: String::new(),
+            metrics_cpu: Vec::new(),
+            metrics_mem: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parses_cpu_quantities_to_millicores() {
+        assert_eq!(parse_cpu_millis("150m"), Some(150.0));
+        assert_eq!(parse_cpu_millis("1"), Some(1000.0));
+        assert_eq!(parse_cpu_millis("2500u"), Some(2.5));
+        assert_eq!(parse_cpu_millis("bogus"), None);
+    }
+
+    #[test]
+    fn parses_memory_quantities_to_mib() {
+        assert_eq!(parse_mem_mib("128Mi"), Some(128.0));
+        assert_eq!(parse_mem_mib("1Gi"), Some(1024.0));
+        assert_eq!(parse_mem_mib("1048576"), Some(1.0));
+        assert_eq!(parse_mem_mib("nope"), None);
+    }
+
+    #[test]
+    fn record_sums_all_pod_lines() {
+        let mut detail = state();
+        let text = "pod-a  CPU: 100m  MEM: 64Mi\npod-b  CPU: 50m  MEM: 32Mi\n";
+        record_metrics_sample(&mut detail, text);
+        assert_eq!(detail.metrics_cpu, vec![150.0]);
+        assert_eq!(detail.metrics_mem, vec![96.0]);
+    }
+
+    #[test]
+    fn record_ignores_text_without_metrics() {
+        let mut detail = state();
+        record_metrics_sample(&mut detail, "No metrics available");
+        assert!(detail.metrics_cpu.is_empty());
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut detail = state();
+        for _ in 0..200 {
+            record_metrics_sample(&mut detail, "pod  CPU: 1m  MEM: 1Mi");
+        }
+        assert_eq!(detail.metrics_cpu.len(), 120);
     }
 }

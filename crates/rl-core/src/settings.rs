@@ -51,6 +51,15 @@ pub struct AppSettings {
     /// `$EDITOR`; `None` = use env vars / `vi` fallback.
     #[serde(default)]
     pub editor: Option<String>,
+    /// Last GUI window geometry (restored on next launch).
+    #[serde(default)]
+    pub window_width: Option<f32>,
+    #[serde(default)]
+    pub window_height: Option<f32>,
+    #[serde(default)]
+    pub window_x: Option<f32>,
+    #[serde(default)]
+    pub window_y: Option<f32>,
 }
 
 fn default_true() -> bool {
@@ -75,6 +84,10 @@ impl Default for AppSettings {
             use_native_port_forward: true,
             external_logs: true,
             editor: None,
+            window_width: None,
+            window_height: None,
+            window_x: None,
+            window_y: None,
         }
     }
 }

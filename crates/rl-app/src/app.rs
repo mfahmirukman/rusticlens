@@ -1417,6 +1417,59 @@ impl eframe::App for RusticlensApp {
         }
         self.show_palette(ctx);
 
+        egui::TopBottomPanel::top("title_bar")
+            .exact_height(30.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(Theme::HOTBAR)
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(Theme::ACCENT_ACTIVE_BG)
+                        .corner_radius(egui::CornerRadius::same(5))
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("R")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Theme::ACCENT),
+                            );
+                        });
+                    ui.label(
+                        egui::RichText::new("rusticlens")
+                            .size(12.0)
+                            .strong()
+                            .color(Theme::TEXT_BRIGHT),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(short_context_label(&self.active_context))
+                            .size(11.0)
+                            .color(Theme::TEXT_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("Ctrl+K  Search")
+                            .on_hover_text("Command palette")
+                            .clicked()
+                        {
+                            self.palette_open = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} / {}",
+                                self.active_context, self.active_namespace
+                            ))
+                            .size(10.5)
+                            .color(Theme::TEXT_MUTED),
+                        );
+                    });
+                });
+            });
+
         egui::TopBottomPanel::top("cluster_tabs")
             .frame(
                 egui::Frame::new()
@@ -1998,6 +2051,10 @@ fn set_bottom_panel_persisted_height(ctx: &egui::Context, panel_id: egui::Id, he
     ctx.data_mut(|d| {
         d.insert_persisted(panel_id, egui::containers::panel::PanelState { rect });
     });
+}
+
+fn short_context_label(context: &str) -> &str {
+    context.rsplit('/').next().unwrap_or(context)
 }
 
 fn parse_desired_replicas(ready: &str) -> Option<u32> {

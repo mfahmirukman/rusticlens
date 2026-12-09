@@ -1,6 +1,7 @@
 use egui::{Align, Label, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::ui::theme::Theme;
+use crate::ui::widgets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
@@ -211,17 +212,9 @@ pub fn show_header(
                 });
             ui.add_space(4.0);
         }
-        egui::Frame::new()
-            .fill(Theme::PANEL_ELEVATED)
-            .corner_radius(egui::CornerRadius::same(7))
-            .inner_margin(egui::Margin::same(2))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    tab_btn(ui, active, DetailTab::Describe, "Describe");
-                    tab_btn(ui, active, DetailTab::Events, "Events");
-                    tab_btn(ui, active, DetailTab::Metrics, "Metrics");
-                });
-            });
+        tab_btn(ui, active, DetailTab::Describe, "Describe");
+        tab_btn(ui, active, DetailTab::Events, "Events");
+        tab_btn(ui, active, DetailTab::Metrics, "Metrics");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
@@ -490,22 +483,7 @@ fn selectable_readonly_text(ui: &mut Ui, text: &str) {
 }
 
 fn tab_btn(ui: &mut Ui, active: &mut DetailTab, tab: DetailTab, label: &str) {
-    let selected = *active == tab;
-    let text = if selected {
-        egui::RichText::new(label).color(Theme::ACCENT).strong()
-    } else {
-        egui::RichText::new(label).color(Theme::TEXT_MUTED)
-    };
-    let fill = if selected {
-        Theme::ACCENT_ACTIVE_BG
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    let btn = egui::Button::new(text)
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::same(6))
-        .min_size(egui::vec2(0.0, 22.0));
-    if ui.add(btn).clicked() {
+    if widgets::tab(ui, *active == tab, label) {
         *active = tab;
     }
 }

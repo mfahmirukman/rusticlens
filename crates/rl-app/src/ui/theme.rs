@@ -54,6 +54,7 @@ impl Theme {
     pub const SUCCESS: Color32 = Color32::from_rgb(0x4c, 0xaf, 0x50);
     pub const WARNING: Color32 = Color32::from_rgb(0xff, 0x98, 0x00);
     pub const ERROR: Color32 = Color32::from_rgb(0xce, 0x39, 0x33);
+    pub const HOVER: Color32 = Color32::from_rgb(0x30, 0x34, 0x39);
     pub const ROW_STRIPE: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
     pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x38, 0x3c, 0x42);
     pub const ACCENT_ACTIVE_BG: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x3a);
@@ -73,6 +74,23 @@ impl Theme {
     pub const LIGHT_TEXT_MUTED: Color32 = Color32::from_rgb(0x55, 0x57, 0x5d);
     pub const LIGHT_ROW_SELECTED: Color32 = Color32::from_rgb(0xe4, 0xea, 0xec);
     pub const LIGHT_LOG_BG: Color32 = Color32::from_rgb(0xfa, 0xfc, 0xff);
+
+    pub const RADIUS_S: u8 = 4;
+    pub const RADIUS_M: u8 = 6;
+    pub const ROW_HEIGHT: f32 = 28.0;
+    pub const STATUS_HEIGHT: f32 = 24.0;
+
+    pub fn font_body() -> egui::FontId {
+        egui::FontId::proportional(13.0)
+    }
+
+    pub fn font_row() -> egui::FontId {
+        egui::FontId::proportional(12.5)
+    }
+
+    pub fn font_label() -> egui::FontId {
+        egui::FontId::proportional(10.5)
+    }
 
     pub fn apply(ctx: &Context) {
         Self::apply_mode(ctx, ThemeMode::from_settings());
@@ -118,7 +136,6 @@ impl Theme {
         };
         visuals.widgets.noninteractive.bg_fill = panel;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Self::BORDER_STRONG);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Self::TEXT_BRIGHT);
         visuals.widgets.inactive.bg_fill = elevated;
         visuals.widgets.inactive.weak_bg_fill = elevated;
@@ -136,7 +153,8 @@ impl Theme {
         visuals.widgets.open.corner_radius = egui::CornerRadius::same(6);
         visuals.selection.bg_fill = row_selected;
         visuals.selection.stroke = Stroke::new(1.0_f32, text);
-        visuals.striped = true;
+        // Lens-style tables are plain with hover/selection, not zebra-striped.
+        visuals.striped = false;
         visuals.hyperlink_color = Self::LINK;
         visuals.warn_fg_color = Self::WARNING;
         visuals.error_fg_color = Self::ERROR;
@@ -196,12 +214,6 @@ impl Theme {
         ctx.set_style(style);
 
         let _ = log_bg;
-    }
-
-    /// Translucent badge background matching [`Theme::status_color`].
-    pub fn status_bg(status: &str) -> Color32 {
-        let c = Self::status_color(status);
-        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 36)
     }
 
     pub fn status_color(status: &str) -> Color32 {

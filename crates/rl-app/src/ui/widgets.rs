@@ -1,0 +1,178 @@
+//! Small hand-drawn widgets shared across panels.
+//!
+//! These replace stock egui chrome (buttons, collapsing headers, badges) so the
+//! whole app reads as one theme instead of default-widget mixed with custom fills.
+
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Response, Sense, Stroke, Ui};
+
+use crate::ui::icons::Icon;
+use crate::ui::theme::Theme;
+
+/// Underline tab. Returns true when clicked.
+pub fn tab(ui: &mut Ui, selected: bool, label: &str) -> bool {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), Theme::font_body(), Theme::TEXT_MUTED);
+    let pad = vec2(12.0, 6.0);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + pad * 2.0, Sense::click());
+    let color = if selected {
+        Theme::TEXT_BRIGHT
+    } else if resp.hovered() {
+        Theme::TEXT
+    } else {
+        Theme::TEXT_MUTED
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        Theme::font_body(),
+        color,
+    );
+    let underline = if selected {
+        Some(Stroke::new(2.0_f32, Theme::ACCENT))
+    } else if resp.hovered() {
+        Some(Stroke::new(1.0_f32, Theme::BORDER_STRONG))
+    } else {
+        None
+    };
+    if let Some(s) = underline {
+        ui.painter()
+            .hline(rect.left()..=rect.right(), rect.bottom() - 1.0, s);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// Rounded translucent badge.
+pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
+    let pad = vec2(8.0, 2.0);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + pad * 2.0, Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(9),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36),
+    );
+    ui.painter().galley(rect.min + pad, galley, color);
+}
+
+/// Colored status dot plus label.
+pub fn status(ui: &mut Ui, label: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(9.0, 14.0), Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), 3.5, Theme::status_color(label));
+        ui.label(egui::RichText::new(label).size(12.0).color(Theme::TEXT));
+    });
+}
+
+/// Collapsible group header with chevron and icon. Returns true when toggled.
+pub fn group_header(ui: &mut Ui, icon: Icon, label: &str, open: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 1.0)),
+            CornerRadius::same(Theme::RADIUS_S),
+            Theme::HOVER,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let chevron = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let chev = Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(12.0, 12.0));
+    chevron.paint(ui.painter(), chev, Theme::TEXT_MUTED);
+    let icon_rect =
+        Rect::from_center_size(pos2(rect.left() + 31.0, rect.center().y), vec2(14.0, 14.0));
+    icon.paint(ui.painter(), icon_rect, Theme::TEXT_MUTED);
+    ui.painter().text(
+        pos2(rect.left() + 44.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label.to_uppercase(),
+        Theme::font_label(),
+        Theme::TEXT_MUTED,
+    );
+    resp.clicked()
+}
+
+/// Full-width navigation row with hover fill and accent bar when selected.
+pub fn nav_row(ui: &mut Ui, label: &str, selected: bool, indent: bool) -> Response {
+    let height = 26.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    if selected {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 1.0)),
+            CornerRadius::same(Theme::RADIUS_S),
+            Theme::SIDEBAR_ACTIVE,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.left_top() + vec2(2.0, 4.0), vec2(2.5, height - 8.0)),
+            CornerRadius::same(2),
+            Theme::ACCENT,
+        );
+    } else if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 1.0)),
+            CornerRadius::same(Theme::RADIUS_S),
+            Theme::HOVER,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if selected {
+        Theme::TEXT_BRIGHT
+    } else if resp.hovered() {
+        Theme::TEXT
+    } else {
+        Theme::TEXT_MUTED
+    };
+    let x = rect.left() + if indent { 22.0 } else { 12.0 };
+    ui.painter().text(
+        pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        Theme::font_row(),
+        color,
+    );
+    resp
+}
+
+/// Centered empty state with an icon, title and a hint line.
+pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
+    ui.add_space(32.0);
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+        icon.paint(ui.painter(), rect, Theme::BORDER_STRONG);
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(title)
+                .size(14.0)
+                .strong()
+                .color(Theme::TEXT),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(hint)
+                .size(11.5)
+                .color(Theme::TEXT_MUTED),
+        );
+    });
+}
+
+/// Reserve the response of a labelled section title (small uppercase).
+pub fn section_label(ui: &mut Ui, text: &str) -> Response {
+    ui.label(
+        egui::RichText::new(text.to_uppercase())
+            .size(10.0)
+            .strong()
+            .color(Theme::TEXT_MUTED),
+    )
+}

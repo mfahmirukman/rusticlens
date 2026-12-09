@@ -44,9 +44,6 @@ pub fn show(
                     ui.close_menu();
                 }
             });
-            if selected {
-                ui.label(egui::RichText::new("●").size(9.0).color(Theme::ACCENT));
-            }
         }
 
         if ui.small_button("+").clicked() {

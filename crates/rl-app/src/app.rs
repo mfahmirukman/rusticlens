@@ -1417,12 +1417,12 @@ impl eframe::App for RusticlensApp {
         }
         self.show_palette(ctx);
 
+        let has_forwards = !self.port_forwards.is_empty();
         egui::TopBottomPanel::top("title_bar")
-            .exact_height(30.0)
             .frame(
                 egui::Frame::new()
                     .fill(Theme::HOTBAR)
-                    .inner_margin(egui::Margin::symmetric(10, 4)),
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1444,67 +1444,70 @@ impl eframe::App for RusticlensApp {
                             .strong()
                             .color(Theme::TEXT_BRIGHT),
                     );
+                    ui.add_space(4.0);
                     ui.separator();
-                    ui.label(
-                        egui::RichText::new(short_context_label(&self.active_context))
-                            .size(11.0)
-                            .color(Theme::TEXT_MUTED),
+
+                    let contexts = self.contexts.clone();
+                    let tab_action = cluster_tabs::show(
+                        ui,
+                        &self.cluster_tabs,
+                        &self.active_context,
+                        &contexts,
+                        &mut self.cluster_tab_picker_open,
                     );
+                    self.apply_cluster_tab_action(tab_action);
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("Ctrl+K  Search")
-                            .on_hover_text("Command palette")
-                            .clicked()
+                        if crate::ui::icons::button(
+                            ui,
+                            crate::ui::icons::Icon::Settings,
+                            "Settings",
+                        )
+                        .clicked()
+                        {
+                            self.settings_dialog.open_from_settings();
+                        }
+                        if crate::ui::icons::button(
+                            ui,
+                            crate::ui::icons::Icon::Search,
+                            "Command palette (Ctrl+K)",
+                        )
+                        .clicked()
                         {
                             self.palette_open = true;
                         }
+                        ui.add_space(2.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "{} / {}",
-                                self.active_context, self.active_namespace
+                                "{} · {}",
+                                short_context_label(&self.active_context),
+                                self.active_namespace
                             ))
-                            .size(10.5)
+                            .size(11.0)
                             .color(Theme::TEXT_MUTED),
                         );
                     });
                 });
-            });
 
-        egui::TopBottomPanel::top("cluster_tabs")
-            .frame(
-                egui::Frame::new()
-                    .fill(Theme::HOTBAR)
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
-            )
-            .show(ctx, |ui| {
-                let contexts = self.contexts.clone();
-                let tab_action = cluster_tabs::show(
-                    ui,
-                    &self.cluster_tabs,
-                    &self.active_context,
-                    &contexts,
-                    &mut self.cluster_tab_picker_open,
-                );
-                self.apply_cluster_tab_action(tab_action);
-
-                if !self.port_forwards.is_empty() {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
+                if has_forwards {
+                    ui.horizontal(|ui| {
+                        ui.add_space(2.0);
                         ui.label(
-                            egui::RichText::new("Forwards:")
-                                .small()
+                            egui::RichText::new("Forwards")
+                                .size(10.0)
                                 .color(Theme::TEXT_MUTED),
                         );
                         let mut stop_id = None;
                         for pf in &self.port_forwards {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "{} → localhost:{}",
+                                    "{} \u{2192} :{}",
                                     pf.label, pf.local_port
                                 ))
-                                .small(),
+                                .size(11.0)
+                                .color(Theme::TEXT),
                             );
-                            if ui.small_button(format!("Stop#{}", pf.id)).clicked() {
+                            if ui.small_button("stop").clicked() {
                                 stop_id = Some(pf.id);
                             }
                         }
@@ -1661,7 +1664,7 @@ impl eframe::App for RusticlensApp {
         }
 
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(24.0)
+            .exact_height(Theme::STATUS_HEIGHT)
             .frame(
                 egui::Frame::new()
                     .fill(Theme::PANEL_ELEVATED)
@@ -1676,7 +1679,9 @@ impl eframe::App for RusticlensApp {
                     } else {
                         ("Disconnected", Theme::ERROR)
                     };
-                    ui.label(egui::RichText::new("\u{25cf}").size(9.0).color(color));
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, color);
                     ui.label(
                         egui::RichText::new(label)
                             .size(11.0)

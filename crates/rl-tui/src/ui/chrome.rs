@@ -114,6 +114,17 @@ pub(super) fn draw_center_message(
 
 pub(super) fn draw_main_panels(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     let show_detail = app.detail_panel_visible();
+
+    // Phones / narrow terminals (Termux over SSH, split panes): a three-column
+    // split leaves ~30 cols per pane and truncates everything. Give the detail
+    // panel the full width instead; Esc returns to the table.
+    const THREE_PANE_MIN_WIDTH: u16 = 110;
+    if show_detail && area.width < THREE_PANE_MIN_WIDTH {
+        app.table_layout = None;
+        draw_detail(frame, area, app);
+        return;
+    }
+
     let chunks = if show_detail {
         Layout::default()
             .direction(Direction::Horizontal)

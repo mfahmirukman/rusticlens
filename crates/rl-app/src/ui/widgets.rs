@@ -102,6 +102,60 @@ pub fn group_header(ui: &mut Ui, icon: Icon, label: &str, open: bool) -> bool {
     resp.clicked()
 }
 
+/// Combo box with a search field in the popup. Returns the picked option.
+pub fn searchable_combo(
+    ui: &mut Ui,
+    id_salt: &str,
+    selected: &str,
+    options: &[String],
+    width: f32,
+) -> Option<String> {
+    let button_id = ui.make_persistent_id(id_salt);
+    let open = egui::ComboBox::is_open(ui.ctx(), button_id);
+    let search_id = egui::Id::new(("searchable_combo", id_salt));
+    let mut query = ui
+        .data(|d| d.get_temp::<String>(search_id))
+        .unwrap_or_default();
+    let was_open_id = search_id.with("was_open");
+    let was_open = ui
+        .data(|d| d.get_temp::<bool>(was_open_id))
+        .unwrap_or(false);
+
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(egui::RichText::new(selected).size(12.0))
+        .width(width)
+        .show_ui(ui, |ui| {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .hint_text("Search...")
+                    .desired_width(width - 8.0),
+            );
+            if open && !was_open {
+                search.request_focus();
+            }
+            let needle = query.to_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for option in options {
+                        if !needle.is_empty() && !option.to_lowercase().contains(&needle) {
+                            continue;
+                        }
+                        if ui.selectable_label(option == selected, option).clicked() {
+                            picked = Some(option.clone());
+                        }
+                    }
+                });
+        });
+
+    ui.data_mut(|d| {
+        d.insert_temp(search_id, query);
+        d.insert_temp(was_open_id, open);
+    });
+    picked
+}
+
 /// Full-width navigation row with hover fill and accent bar when selected.
 pub fn nav_row(ui: &mut Ui, label: &str, selected: bool, indent: bool) -> Response {
     nav_row_impl(ui, None, label, selected, indent)

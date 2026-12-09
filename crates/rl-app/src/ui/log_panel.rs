@@ -231,9 +231,11 @@ pub fn show_tab_content(
                 }
                 if filter_response.changed() {
                     state.filter_match_index = 0;
+                    state.follow_tail = false;
                     tab.scroll_to_match_row = Some(0);
                 }
                 if filter_response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    state.follow_tail = false;
                     if ui.input(|i| i.modifiers.shift) {
                         prev_log_match(state, matches.len());
                     } else {
@@ -264,10 +266,12 @@ pub fn show_tab_content(
                     .on_hover_text("Previous (Shift+Enter)")
                     .clicked()
                 {
+                    state.follow_tail = false;
                     prev_log_match(state, matches.len());
                     tab.scroll_to_match_row = Some(state.filter_match_index);
                 }
                 if ui.small_button("v").on_hover_text("Next (Enter)").clicked() {
+                    state.follow_tail = false;
                     next_log_match(state, matches.len());
                     tab.scroll_to_match_row = Some(state.filter_match_index);
                 }
@@ -389,10 +393,8 @@ pub fn show_tab_content(
                     } else {
                         filtered.get(state.filter_match_index).copied()
                     };
-                    let scroll_to_row = tab.scroll_to_match_row;
                     let scroll_out =
                         scroll.show_rows(ui, LOG_LINE_HEIGHT, total_rows, |ui, row_range| {
-                            let mut scroll_rect = None;
                             for row in row_range {
                                 let line_idx = if filter.is_empty() {
                                     row
@@ -409,7 +411,7 @@ pub fn show_tab_content(
                                         rl_core::ops::strip_log_timestamp(line).to_string()
                                     };
                                     let is_current = current_line_idx == Some(line_idx);
-                                    let response = ui.horizontal_wrapped(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         if filter.is_empty() {
                                             ui.add(
                                                 egui::Label::new(
@@ -426,20 +428,23 @@ pub fn show_tab_content(
                                             );
                                         }
                                     });
-                                    if scroll_to_row == Some(row) {
-                                        scroll_rect = Some(response.response.rect);
-                                    }
                                 }
                             }
-                            if let Some(rect) = scroll_rect {
-                                ui.scroll_to_rect(rect, Some(egui::Align::TOP));
-                            }
                         });
-                    if scroll_to_row.is_some() {
-                        tab.scroll_to_match_row = None;
-                    }
                     scroll_out
                 };
+
+                // Jump to a search match. Rows are virtualised, so the target is
+                // usually not in `row_range`; computing the offset from the fixed
+                // row pitch is the only reliable way to reach it.
+                if let Some(row) = tab.scroll_to_match_row.take() {
+                    let max_offset =
+                        (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                    let target = row as f32 * LOG_LINE_HEIGHT - scroll_height * 0.3;
+                    let mut scroll_state = scroll_out.state;
+                    scroll_state.offset.y = target.clamp(0.0, max_offset);
+                    scroll_state.store(ui.ctx(), scroll_out.id);
+                }
 
                 let mut offset_y = scroll_out.state.offset.y;
 

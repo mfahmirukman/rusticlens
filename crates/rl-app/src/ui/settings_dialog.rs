@@ -41,9 +41,11 @@ pub fn show(ctx: &egui::Context, state: &mut SettingsDialogState) -> SettingsDia
     let mut cancel = false;
     egui::Window::new("Cluster settings")
         .collapsible(false)
-        .default_width(480.0)
+        .resizable(false)
+        .default_width(520.0)
         .open(&mut open)
         .show(ctx, |ui| {
+            ui.set_max_width(520.0);
             ui.label(
                 egui::RichText::new("Kubeconfig")
                     .strong()
@@ -102,7 +104,7 @@ pub fn show(ctx: &egui::Context, state: &mut SettingsDialogState) -> SettingsDia
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut state.new_path)
                         .hint_text("/path/to/extra-kubeconfig")
-                        .desired_width(ui.available_width() - 60.0),
+                        .desired_width(360.0),
                 );
                 if state.focus_new_path {
                     response.request_focus();
@@ -197,4 +199,47 @@ pub fn settings_link(ui: &mut Ui) -> bool {
         .frame(false),
     )
     .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dialog used to auto-size from `ui.available_width()`, which fed the
+    /// window width back into itself and grew without bound. Guard the loop.
+    #[test]
+    fn window_width_stays_bounded() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let mut state = SettingsDialogState {
+            open: true,
+            ..Default::default()
+        };
+        let mut widths = Vec::new();
+        for _ in 0..8 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1440.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                let _ = show(ctx, &mut state);
+            });
+            let width = output
+                .shapes
+                .iter()
+                .map(|shape| shape.shape.visual_bounding_rect().width())
+                .fold(0.0_f32, f32::max);
+            widths.push(width);
+        }
+        let first = widths[1];
+        let last = widths[widths.len() - 1];
+        assert!(
+            (first - last).abs() < 2.0,
+            "window width drifted: {widths:?}"
+        );
+        assert!(last < 900.0, "window too wide: {widths:?}");
+    }
 }

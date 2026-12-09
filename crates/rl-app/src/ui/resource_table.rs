@@ -150,16 +150,15 @@ pub fn show_header(ui: &mut Ui, header: ListHeader<'_>) {
         );
         widgets::chip(ui, &format!("{} items", header.row_count), Theme::ACCENT);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("list_namespace")
-                .selected_text(egui::RichText::new(header.namespace).size(12.0))
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    for ns in header.namespaces {
-                        if ui.selectable_label(header.namespace == ns, ns).clicked() {
-                            (header.on_namespace)(ns.clone());
-                        }
-                    }
-                });
+            if let Some(ns) = widgets::searchable_combo(
+                ui,
+                "list_namespace",
+                header.namespace,
+                header.namespaces,
+                170.0,
+            ) {
+                (header.on_namespace)(ns);
+            }
             ui.add_space(6.0);
             egui::Frame::new()
                 .fill(Theme::INPUT_BG)

@@ -98,27 +98,85 @@ impl Theme {
         visuals.extreme_bg_color = bg;
         visuals.faint_bg_color = elevated;
         visuals.widgets.noninteractive.bg_fill = panel;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
         visuals.widgets.inactive.bg_fill = elevated;
+        visuals.widgets.inactive.weak_bg_fill = elevated;
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
         visuals.widgets.hovered.bg_fill = match mode {
             ThemeMode::Dark => Color32::from_rgb(48, 54, 62),
             ThemeMode::Light => Color32::from_rgb(220, 226, 234),
         };
+        visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Self::ACCENT_DIM);
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
         visuals.widgets.active.bg_fill = Self::ACCENT_DIM;
+        visuals.widgets.active.weak_bg_fill = Self::ACCENT_DIM;
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+        visuals.widgets.open.corner_radius = egui::CornerRadius::same(6);
         visuals.selection.bg_fill = row_selected;
         visuals.selection.stroke = Stroke::new(1.0_f32, text);
+        visuals.striped = true;
         visuals.hyperlink_color = Self::LINK;
         visuals.warn_fg_color = Self::WARNING;
         visuals.error_fg_color = Self::ERROR;
         visuals.override_text_color = Some(text);
         visuals.window_stroke = Stroke::new(1.0_f32, border);
+        visuals.window_corner_radius = egui::CornerRadius::same(10);
+        visuals.menu_corner_radius = egui::CornerRadius::same(8);
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        };
         ctx.set_visuals(visuals);
 
         let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.interact_size.y = 26.0;
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.floating = true;
+        style.spacing.menu_margin = egui::Margin::same(6);
+        style.spacing.window_margin = egui::Margin::same(10);
+        style.text_styles = [
+            (
+                egui::TextStyle::Heading,
+                egui::FontId::new(19.0, egui::FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Body,
+                egui::FontId::new(13.5, egui::FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Monospace,
+                egui::FontId::new(12.5, egui::FontFamily::Monospace),
+            ),
+            (
+                egui::TextStyle::Button,
+                egui::FontId::new(13.0, egui::FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Small,
+                egui::FontId::new(11.0, egui::FontFamily::Proportional),
+            ),
+        ]
+        .into();
         ctx.set_style(style);
 
         let _ = log_bg;
+    }
+
+    /// Translucent badge background matching [`Theme::status_color`].
+    pub fn status_bg(status: &str) -> Color32 {
+        let c = Self::status_color(status);
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 36)
     }
 
     pub fn status_color(status: &str) -> Color32 {

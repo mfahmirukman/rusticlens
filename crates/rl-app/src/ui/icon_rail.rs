@@ -37,11 +37,11 @@ pub fn show(
 
         let home = ui.add(
             egui::Button::new(
-                egui::RichText::new("Ov")
+                egui::RichText::new("Overview")
                     .size(12.0)
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::TEXT),
             )
-            .min_size(egui::vec2(36.0, 28.0)),
+            .min_size(egui::vec2(LABEL_WIDTH, 28.0)),
         );
         if home.clicked() {
             action.show_overview = true;
@@ -52,11 +52,11 @@ pub fn show(
 
         let menu = ui.add(
             egui::Button::new(
-                egui::RichText::new("Ctx")
-                    .size(11.0)
-                    .color(Theme::TEXT_MUTED),
+                egui::RichText::new("Clusters")
+                    .size(12.0)
+                    .color(Theme::TEXT),
             )
-            .min_size(egui::vec2(36.0, 28.0)),
+            .min_size(egui::vec2(LABEL_WIDTH, 28.0)),
         );
         if menu.clicked() {
             state.context_menu_open = !state.context_menu_open;
@@ -68,8 +68,9 @@ pub fn show(
         ui.add_space(4.0);
 
         ui.label(
-            egui::RichText::new("Pinned")
-                .small()
+            egui::RichText::new("PINNED")
+                .size(10.0)
+                .strong()
                 .color(Theme::TEXT_MUTED),
         );
         ui.add_space(4.0);

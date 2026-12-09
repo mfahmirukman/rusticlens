@@ -29,6 +29,11 @@ pub fn show(
         for tab in open_tabs {
             let selected = tab == active;
             let label = short_context_label(tab);
+            let label = if selected {
+                egui::RichText::new(label).strong().color(Theme::ACCENT)
+            } else {
+                egui::RichText::new(label).color(Theme::TEXT)
+            };
             ui.menu_button(label, |ui| {
                 if ui.button("Switch").clicked() && !selected {
                     action = ClusterTabAction::Select(tab.clone());
@@ -40,7 +45,7 @@ pub fn show(
                 }
             });
             if selected {
-                ui.label(egui::RichText::new("●").small().color(Theme::ACCENT));
+                ui.label(egui::RichText::new("●").size(9.0).color(Theme::ACCENT));
             }
         }
 

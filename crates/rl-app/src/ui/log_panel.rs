@@ -137,10 +137,21 @@ pub fn show_tab_content(
     let mut action = LogContentAction::default();
 
     let Some(tab) = tab else {
-        ui.label(
-            egui::RichText::new("Double-click a pod or use the context menu to open logs.")
-                .color(Theme::TEXT_MUTED),
-        );
+        ui.add_space(28.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new("No log stream")
+                    .size(15.0)
+                    .strong()
+                    .color(Theme::TEXT_MUTED),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("Double-click a pod, press L, or use the context menu.")
+                    .small()
+                    .color(Theme::TEXT_MUTED),
+            );
+        });
         return action;
     };
 

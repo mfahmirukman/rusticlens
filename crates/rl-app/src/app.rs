@@ -1418,7 +1418,11 @@ impl eframe::App for RusticlensApp {
         self.show_palette(ctx);
 
         egui::TopBottomPanel::top("cluster_tabs")
-            .frame(egui::Frame::new().fill(Theme::PANEL).inner_margin(4.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(Theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(10, 6)),
+            )
             .show(ctx, |ui| {
                 let contexts = self.contexts.clone();
                 let tab_action = cluster_tabs::show(

@@ -13,7 +13,7 @@ use crate::ui::service_menu::show_service_context_menu;
 use crate::ui::statefulset_menu::show_statefulset_context_menu;
 use crate::ui::theme::Theme;
 
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 30.0;
 
 pub struct TableState {
     pub selected: Option<RowKey>,
@@ -130,23 +130,36 @@ pub fn show_header(ui: &mut Ui, header: ListHeader<'_>) {
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(header.kind.label())
-                .size(18.0)
+                .size(20.0)
                 .strong()
                 .color(Theme::TEXT),
         );
-        ui.label(
-            egui::RichText::new(format!("{} items", header.row_count)).color(Theme::TEXT_MUTED),
-        );
+        egui::Frame::new()
+            .fill(Theme::ACCENT_ACTIVE_BG)
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} items", header.row_count))
+                        .small()
+                        .color(Theme::ACCENT),
+                );
+            });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !header.filter.is_empty()
+                && ui.small_button("x").on_hover_text("Clear filter").clicked()
+            {
+                header.filter.clear();
+            }
             ui.add(
                 egui::TextEdit::singleline(header.filter)
-                    .hint_text(format!("Search {}...", header.kind.label()))
-                    .desired_width(200.0),
+                    .hint_text(format!("Filter {}...", header.kind.label()))
+                    .desired_width(220.0),
             );
-            ui.label(egui::RichText::new("Namespace").color(Theme::TEXT_MUTED));
+            ui.separator();
             egui::ComboBox::from_id_salt("list_namespace")
                 .selected_text(header.namespace)
-                .width(160.0)
+                .width(170.0)
                 .show_ui(ui, |ui| {
                     for ns in header.namespaces {
                         if ui.selectable_label(header.namespace == ns, ns).clicked() {
@@ -154,9 +167,14 @@ pub fn show_header(ui: &mut Ui, header: ListHeader<'_>) {
                         }
                     }
                 });
+            ui.label(
+                egui::RichText::new("Namespace")
+                    .small()
+                    .color(Theme::TEXT_MUTED),
+            );
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,8 +227,23 @@ pub fn show(
     }
 
     if filtered.is_empty() {
-        ui.add_space(20.0);
-        ui.label(egui::RichText::new("No resources found.").color(Theme::TEXT_MUTED));
+        ui.add_space(36.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new("No resources")
+                    .size(16.0)
+                    .strong()
+                    .color(Theme::TEXT_MUTED),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(
+                    "Nothing matches the filter or namespace. Clear it or pick another namespace.",
+                )
+                .small()
+                .color(Theme::TEXT_MUTED),
+            );
+        });
         return None;
     }
 
@@ -269,7 +302,7 @@ pub fn show_cronjob_jobs(ui: &mut Ui, cronjob_name: &str, job_rows: &[ResourceRo
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(80.0))
-        .header(26.0, |mut header| {
+        .header(30.0, |mut header| {
             header.col(|ui| header_cell(ui, "Name"));
             header.col(|ui| header_cell(ui, "Namespace"));
             header.col(|ui| header_cell(ui, "Completions"));
@@ -316,7 +349,7 @@ fn show_service_table(
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(36.0))
-        .header(26.0, |mut header| {
+        .header(30.0, |mut header| {
             header.col(|ui| header_cell(ui, ""));
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
@@ -395,7 +428,7 @@ fn show_deployment_table(
         .column(Column::auto().at_least(70.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(36.0))
-        .header(26.0, |mut header| {
+        .header(30.0, |mut header| {
             header.col(|ui| header_cell(ui, ""));
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
@@ -470,7 +503,7 @@ fn show_cronjob_table(
         .column(Column::auto().at_least(90.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(36.0))
-        .header(26.0, |mut header| {
+        .header(30.0, |mut header| {
             header.col(|ui| header_cell(ui, ""));
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
@@ -553,7 +586,7 @@ fn show_pod_table(
         .column(Column::auto().at_least(90.0))
         .column(Column::auto().at_least(50.0))
         .column(Column::auto().at_least(80.0))
-        .header(26.0, |mut header| {
+        .header(30.0, |mut header| {
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
             header.col(|ui| sortable_header(ui, "Containers", SortColumn::Ready, &mut sort));
@@ -656,7 +689,7 @@ fn show_default_table(
         builder = builder.column(Column::auto().at_least(*width));
     }
     builder
-        .header(26.0, |mut header| {
+        .header(30.0, |mut header| {
             header.col(|ui| sortable_header(ui, "Name", SortColumn::Name, &mut sort));
             header.col(|ui| sortable_header(ui, "Namespace", SortColumn::Namespace, &mut sort));
             header.col(|ui| {
@@ -782,7 +815,12 @@ fn header_cell(ui: &mut Ui, text: &str) {
     if text.is_empty() {
         ui.label("");
     } else {
-        ui.label(egui::RichText::new(text).strong().color(Theme::TEXT_MUTED));
+        ui.label(
+            egui::RichText::new(text)
+                .size(11.0)
+                .strong()
+                .color(Theme::TEXT_MUTED),
+        );
     }
 }
 
@@ -798,6 +836,7 @@ fn sortable_header(ui: &mut Ui, text: &str, column: SortColumn, sort: &mut SortS
         _ => "",
     };
     let label = egui::RichText::new(format!("{text}{suffix}"))
+        .size(11.0)
         .strong()
         .color(Theme::TEXT_MUTED);
     let resp = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
@@ -849,13 +888,19 @@ fn age_seconds(text: &str) -> u64 {
 
 fn name_cell(ui: &mut Ui, name: &str, selected: bool, mut on_click: impl FnMut()) {
     let resp = if selected {
-        ui.add(egui::Label::new(egui::RichText::new(name).strong()).sense(egui::Sense::click()))
+        ui.add(
+            egui::Label::new(egui::RichText::new(name).strong().color(Theme::ACCENT))
+                .sense(egui::Sense::click()),
+        )
     } else {
         ui.add(
             egui::Label::new(egui::RichText::new(name).color(Theme::LINK))
                 .sense(egui::Sense::click()),
         )
     };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if resp.clicked() {
         on_click();
     }
@@ -884,12 +929,19 @@ fn resumed_cell(ui: &mut Ui, resumed: &str, selected: bool) {
     }
 }
 
-fn status_cell(ui: &mut Ui, status: &str, selected: bool) {
-    if selected {
-        ui.label(status);
-    } else {
-        ui.label(egui::RichText::new(status).color(Theme::status_color(status)));
+fn status_cell(ui: &mut Ui, status: &str, _selected: bool) {
+    if status.is_empty() || status == "-" {
+        ui.label(egui::RichText::new(status).color(Theme::TEXT_MUTED));
+        return;
     }
+    let color = Theme::status_color(status);
+    egui::Frame::new()
+        .fill(Theme::status_bg(status))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(status).size(11.0).strong().color(color));
+        });
 }
 
 pub struct OverviewWorkloadCounts {
@@ -973,7 +1025,7 @@ pub fn show_overview(
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(90.0))
                 .column(Column::auto().at_least(90.0))
-                .header(26.0, |mut header| {
+                .header(30.0, |mut header| {
                     header.col(|ui| header_cell(ui, "Node"));
                     header.col(|ui| header_cell(ui, "Ready"));
                     header.col(|ui| header_cell(ui, "Pods"));

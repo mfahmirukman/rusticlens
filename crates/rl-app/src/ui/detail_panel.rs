@@ -197,16 +197,31 @@ pub fn show_header(
     let mut close = false;
     ui.horizontal(|ui| {
         if !resource_name.is_empty() {
-            ui.label(
-                egui::RichText::new(resource_name)
-                    .strong()
-                    .color(Theme::ACCENT),
-            );
-            ui.separator();
+            egui::Frame::new()
+                .fill(Theme::ACCENT_ACTIVE_BG)
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(resource_name)
+                            .size(12.0)
+                            .strong()
+                            .color(Theme::ACCENT),
+                    );
+                });
+            ui.add_space(4.0);
         }
-        tab_btn(ui, active, DetailTab::Describe, "Describe");
-        tab_btn(ui, active, DetailTab::Events, "Events");
-        tab_btn(ui, active, DetailTab::Metrics, "Metrics");
+        egui::Frame::new()
+            .fill(Theme::PANEL_ELEVATED)
+            .corner_radius(egui::CornerRadius::same(7))
+            .inner_margin(egui::Margin::same(2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    tab_btn(ui, active, DetailTab::Describe, "Describe");
+                    tab_btn(ui, active, DetailTab::Events, "Events");
+                    tab_btn(ui, active, DetailTab::Metrics, "Metrics");
+                });
+            });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
@@ -230,6 +245,7 @@ pub fn show_header(
             }
         });
     });
+    ui.add_space(4.0);
     ui.separator();
     close
 }
@@ -476,11 +492,20 @@ fn selectable_readonly_text(ui: &mut Ui, text: &str) {
 fn tab_btn(ui: &mut Ui, active: &mut DetailTab, tab: DetailTab, label: &str) {
     let selected = *active == tab;
     let text = if selected {
-        egui::RichText::new(label).color(Theme::ACCENT)
+        egui::RichText::new(label).color(Theme::ACCENT).strong()
     } else {
         egui::RichText::new(label).color(Theme::TEXT_MUTED)
     };
-    if ui.add(egui::Button::new(text).frame(false)).clicked() {
+    let fill = if selected {
+        Theme::ACCENT_ACTIVE_BG
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let btn = egui::Button::new(text)
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(6))
+        .min_size(egui::vec2(0.0, 22.0));
+    if ui.add(btn).clicked() {
         *active = tab;
     }
 }

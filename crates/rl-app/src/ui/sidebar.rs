@@ -38,12 +38,14 @@ impl Default for SidebarState {
 }
 
 fn section_header(ui: &mut Ui, title: &str) {
+    ui.add_space(6.0);
     ui.label(
-        egui::RichText::new(title)
-            .small()
+        egui::RichText::new(title.to_uppercase())
+            .size(10.0)
             .strong()
             .color(Theme::TEXT_MUTED),
     );
+    ui.add_space(2.0);
 }
 
 pub fn show(
@@ -55,18 +57,28 @@ pub fn show(
     let mut action = SidebarAction::default();
     ui.vertical_centered(|ui| {
         ui.label(
-            egui::RichText::new("K8s")
+            egui::RichText::new("rusticlens")
                 .size(14.0)
                 .strong()
-                .color(Theme::WARNING),
+                .color(Theme::ACCENT),
         );
     });
     ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(truncate(context, 28))
-            .small()
-            .color(Theme::TEXT_MUTED),
-    );
+    egui::Frame::new()
+        .fill(Theme::PANEL_ELEVATED)
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(truncate(context, 30))
+                    .size(11.0)
+                    .color(Theme::TEXT),
+            );
+        })
+        .response
+        .on_hover_text(context);
+    ui.add_space(2.0);
     ui.separator();
 
     section_header(ui, "Favorites");
@@ -232,23 +244,30 @@ pub fn show(
 }
 
 fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> bool {
-    let text = if selected {
-        egui::RichText::new(format!("  {label}")).color(Theme::ACCENT)
+    let mut clicked = false;
+    let fill = if selected {
+        Theme::ACCENT_ACTIVE_BG
     } else {
-        egui::RichText::new(format!("  {label}")).color(Theme::TEXT)
+        egui::Color32::TRANSPARENT
     };
-    let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-    if selected {
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(
-                resp.rect.left_top() - egui::vec2(4.0, 0.0),
-                egui::vec2(3.0, resp.rect.height()),
-            ),
-            0.0,
-            Theme::ACCENT,
-        );
-    }
-    resp.clicked()
+    let text = if selected {
+        egui::RichText::new(label).size(13.0).color(Theme::ACCENT)
+    } else {
+        egui::RichText::new(label).size(13.0).color(Theme::TEXT)
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            clicked = resp.clicked();
+        });
+    clicked
 }
 
 fn truncate(s: &str, max: usize) -> String {

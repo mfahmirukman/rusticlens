@@ -373,6 +373,14 @@ pub fn show_tab_content(
                 if follow {
                     scroll = scroll.stick_to_bottom(true);
                 }
+                // Jump to a search match. Rows are virtualised, so the target is
+                // usually outside `row_range`; the fixed row pitch is the only
+                // reliable way to reach it. Set on the builder so the viewport
+                // moves in this frame instead of waiting for the next repaint.
+                if let Some(row) = tab.scroll_to_match_row {
+                    scroll = scroll.vertical_scroll_offset(match_scroll_offset(row, scroll_height));
+                    ui.ctx().request_repaint();
+                }
 
                 let scroll_out = if tab.is_empty() {
                     scroll.show(ui, |ui| {
@@ -434,17 +442,7 @@ pub fn show_tab_content(
                     scroll_out
                 };
 
-                // Jump to a search match. Rows are virtualised, so the target is
-                // usually not in `row_range`; computing the offset from the fixed
-                // row pitch is the only reliable way to reach it.
-                if let Some(row) = tab.scroll_to_match_row.take() {
-                    let max_offset =
-                        (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-                    let target = row as f32 * LOG_LINE_HEIGHT - scroll_height * 0.3;
-                    let mut scroll_state = scroll_out.state;
-                    scroll_state.offset.y = target.clamp(0.0, max_offset);
-                    scroll_state.store(ui.ctx(), scroll_out.id);
-                }
+                tab.scroll_to_match_row = None;
 
                 let mut offset_y = scroll_out.state.offset.y;
 
@@ -532,6 +530,11 @@ fn truncate_context_label(context: &str) -> String {
     } else {
         format!("{}...", &short[..9])
     }
+}
+
+/// Top offset that puts `row` about a third of the way down the viewport.
+fn match_scroll_offset(row: usize, viewport_height: f32) -> f32 {
+    (row as f32 * LOG_LINE_HEIGHT - viewport_height * 0.35).max(0.0)
 }
 
 fn next_log_match(state: &mut LogPanelState, count: usize) {
@@ -645,4 +648,33 @@ fn render_log_line_with_highlights(
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_scroll_offset_clamps_and_scrolls() {
+        assert_eq!(match_scroll_offset(0, 300.0), 0.0);
+        assert_eq!(match_scroll_offset(1, 300.0), 0.0);
+        assert!(match_scroll_offset(100, 300.0) > 1000.0);
+        // Row 0 in a tall viewport must not produce a negative offset.
+        assert_eq!(match_scroll_offset(0, 10_000.0), 0.0);
+    }
+
+    #[test]
+    fn match_navigation_wraps() {
+        let mut state = LogPanelState::default();
+        next_log_match(&mut state, 3);
+        assert_eq!(state.filter_match_index, 1);
+        next_log_match(&mut state, 3);
+        assert_eq!(state.filter_match_index, 2);
+        next_log_match(&mut state, 3);
+        assert_eq!(state.filter_match_index, 0);
+        prev_log_match(&mut state, 3);
+        assert_eq!(state.filter_match_index, 2);
+        next_log_match(&mut state, 0);
+        assert_eq!(state.filter_match_index, 0);
+    }
 }

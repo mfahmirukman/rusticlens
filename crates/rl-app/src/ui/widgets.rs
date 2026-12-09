@@ -102,6 +102,12 @@ pub fn group_header(ui: &mut Ui, icon: Icon, label: &str, open: bool) -> bool {
     resp.clicked()
 }
 
+/// Case-insensitive substring match used by [`searchable_combo`].
+fn option_matches(option: &str, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    needle.is_empty() || option.to_lowercase().contains(&needle)
+}
+
 /// Combo box with a search field in the popup. Returns the picked option.
 pub fn searchable_combo(
     ui: &mut Ui,
@@ -134,12 +140,12 @@ pub fn searchable_combo(
             if open && !was_open {
                 search.request_focus();
             }
-            let needle = query.to_lowercase();
+            let needle = query.clone();
             egui::ScrollArea::vertical()
                 .max_height(260.0)
                 .show(ui, |ui| {
                     for option in options {
-                        if !needle.is_empty() && !option.to_lowercase().contains(&needle) {
+                        if !option_matches(option, &needle) {
                             continue;
                         }
                         if ui.selectable_label(option == selected, option).clicked() {
@@ -260,4 +266,17 @@ pub fn section_label(ui: &mut Ui, text: &str) -> Response {
             .strong()
             .color(Theme::TEXT_MUTED),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_matches_is_case_insensitive_and_empty_matches_all() {
+        assert!(option_matches("default", ""));
+        assert!(option_matches("default", "DEF"));
+        assert!(option_matches("99coid-router-develop", "  Router  "));
+        assert!(!option_matches("default", "prod"));
+    }
 }

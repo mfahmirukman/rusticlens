@@ -140,12 +140,11 @@ pub(super) fn draw_main_panels(frame: &mut Frame, area: Rect, app: &mut TuiApp) 
         return;
     }
 
-    let sidebar_w = if compact { 5 } else { 22 };
     let chunks = if show_detail {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Length(sidebar_w),
+                Constraint::Length(22),
                 Constraint::Percentage(55),
                 Constraint::Percentage(45),
             ])
@@ -153,103 +152,17 @@ pub(super) fn draw_main_panels(frame: &mut Frame, area: Rect, app: &mut TuiApp) 
     } else {
         Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(sidebar_w), Constraint::Min(1)])
+            .constraints([Constraint::Length(22), Constraint::Min(1)])
             .split(area)
     };
 
-    if compact {
-        draw_sidebar_compact(frame, chunks[0], app);
-    } else {
-        draw_sidebar(frame, chunks[0], app);
-    }
+    draw_sidebar(frame, chunks[0], app);
     draw_table(frame, chunks[1], app);
     if show_detail && chunks.len() > 2 {
         draw_detail(frame, chunks[2], app);
     } else {
         app.detail_layout = None;
     }
-}
-
-/// Two-character navigation codes for the compact (phone) sidebar.
-fn kind_short(kind: ResourceKind) -> &'static str {
-    match kind {
-        ResourceKind::Pod => "Po",
-        ResourceKind::Deployment => "De",
-        ResourceKind::StatefulSet => "St",
-        ResourceKind::DaemonSet => "Ds",
-        ResourceKind::ReplicaSet => "Rs",
-        ResourceKind::Job => "Jo",
-        ResourceKind::CronJob => "CJ",
-        ResourceKind::HorizontalPodAutoscaler => "HP",
-        ResourceKind::Service => "Sv",
-        ResourceKind::Ingress => "In",
-        ResourceKind::NetworkPolicy => "NP",
-        ResourceKind::PersistentVolumeClaim => "PV",
-        ResourceKind::StorageClass => "SC",
-        ResourceKind::Role => "Ro",
-        ResourceKind::RoleBinding => "RB",
-        ResourceKind::ClusterRole => "CR",
-        ResourceKind::ClusterRoleBinding => "CB",
-        ResourceKind::ConfigMap => "CM",
-        ResourceKind::Secret => "Se",
-        ResourceKind::Namespace => "Ns",
-        ResourceKind::Node => "No",
-        ResourceKind::Crd => "Cu",
-        ResourceKind::HelmRelease => "He",
-    }
-}
-
-/// Icon-sized navigation strip used when the terminal is too narrow for labels.
-/// Scrolls to keep the active kind visible; full names remain in the table title.
-fn draw_sidebar_compact(frame: &mut Frame, area: Rect, app: &TuiApp) {
-    let focus_style = if app.focus == FocusPane::Sidebar {
-        Style::default().fg(ACCENT)
-    } else {
-        Style::default().fg(MUTED)
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(focus_style);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-
-    let kinds = sidebar_kinds();
-    let active = kinds
-        .iter()
-        .position(|k| *k == app.active_kind)
-        .unwrap_or(0);
-    let visible = inner.height as usize;
-    let offset = if active >= visible {
-        active + 1 - visible
-    } else {
-        0
-    };
-
-    let lines: Vec<Line> = kinds
-        .iter()
-        .skip(offset)
-        .take(visible)
-        .map(|&kind| {
-            let is_active = app.active_kind == kind;
-            let is_selected =
-                app.focus == FocusPane::Sidebar && app.sidebar_index == kind_sidebar_index(kind);
-            let mut style = if is_active {
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            if is_selected {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            let marker = if is_active { "▸" } else { " " };
-            Line::from(Span::styled(format!("{marker}{}", kind_short(kind)), style))
-        })
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &TuiApp) {

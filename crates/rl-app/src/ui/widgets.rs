@@ -116,23 +116,17 @@ pub fn searchable_combo(
     options: &[String],
     width: f32,
 ) -> Option<String> {
-    let button_id = ui.make_persistent_id(id_salt);
-    let open = egui::ComboBox::is_open(ui.ctx(), button_id);
     let search_id = egui::Id::new(("searchable_combo", id_salt));
     let mut query = ui
         .data(|d| d.get_temp::<String>(search_id))
         .unwrap_or_default();
-    let was_open_id = search_id.with("was_open");
-    let was_open = ui
-        .data(|d| d.get_temp::<bool>(was_open_id))
-        .unwrap_or(false);
 
     let mut picked = None;
-    egui::ComboBox::from_id_salt(id_salt)
+    let popped = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(egui::RichText::new(selected).size(12.0))
         .width(width)
-        // Default is CloseOnClick, which closes the popup as soon as the search
-        // field is clicked. Keep it open on inside clicks and close on pick.
+        // The default CloseOnClick shuts the popup on the first click into the
+        // search field. Keep it open for inside clicks and close on pick.
         .close_behavior(egui::containers::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             let search = ui.add(
@@ -140,7 +134,9 @@ pub fn searchable_combo(
                     .hint_text("Search...")
                     .desired_width(width - 8.0),
             );
-            if open && !was_open {
+            // The popup body only runs while open; keep the field focused so
+            // typing works without a second click.
+            if !search.has_focus() {
                 search.request_focus();
             }
             let needle = query.clone();
@@ -148,28 +144,34 @@ pub fn searchable_combo(
                 .max_height(260.0)
                 .show(ui, |ui| {
                     for option in options {
-                        if !option_matches(option, &needle) {
-                            continue;
-                        }
-                        if ui.selectable_label(option == selected, option).clicked() {
+                        if option_matches(option, &needle)
+                            && ui.selectable_label(option == selected, option).clicked()
+                        {
                             picked = Some(option.clone());
                         }
                     }
                 });
         });
 
+    // `ComboBox::is_open` needs the combo's internal button id; the returned
+    // inner is the authoritative "popup ran this frame" signal.
+    if popped.inner.is_none() {
+        // Closed: next open starts from a clean search. Only drop the query on
+        // the closing frame so typing inside the popup is never erased.
+        let had = ui
+            .data(|d| d.get_temp::<bool>(search_id.with("open")))
+            .unwrap_or(false);
+        if had {
+            query.clear();
+        }
+        ui.data_mut(|d| d.insert_temp(search_id.with("open"), false));
+    } else {
+        ui.data_mut(|d| d.insert_temp(search_id.with("open"), true));
+    }
     if picked.is_some() {
         ui.memory_mut(|mem| mem.close_popup());
     }
-    let still_open = egui::ComboBox::is_open(ui.ctx(), button_id);
-    if !still_open {
-        // Next open starts from a clean search.
-        query.clear();
-    }
-    ui.data_mut(|d| {
-        d.insert_temp(search_id, query);
-        d.insert_temp(was_open_id, open);
-    });
+    ui.data_mut(|d| d.insert_temp(search_id, query));
     picked
 }
 
@@ -289,5 +291,65 @@ mod tests {
         assert!(option_matches("default", "DEF"));
         assert!(option_matches("99coid-router-develop", "  Router  "));
         assert!(!option_matches("default", "prod"));
+    }
+}
+
+#[cfg(test)]
+mod combo_typing_tests {
+    use super::*;
+
+    fn text_event(text: &str) -> egui::Event {
+        egui::Event::Text(text.to_owned())
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(8.0);
+                let options = vec!["default".to_string(), "dev".to_string()];
+                let _ = searchable_combo(ui, "ns_test", "default", &options, 170.0);
+            });
+        });
+    }
+
+    #[test]
+    fn typing_in_search_accumulates() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        frame(&ctx, vec![]);
+        frame(&ctx, click(egui::pos2(40.0, 20.0)));
+        frame(&ctx, Vec::new());
+        frame(&ctx, vec![text_event("d")]);
+        frame(&ctx, vec![text_event("e")]);
+        frame(&ctx, vec![text_event("v")]);
+        let query =
+            ctx.data(|d| d.get_temp::<String>(egui::Id::new(("searchable_combo", "ns_test"))));
+        assert_eq!(query.as_deref(), Some("dev"), "query got erased");
     }
 }

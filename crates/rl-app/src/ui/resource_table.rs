@@ -14,13 +14,25 @@ use crate::ui::statefulset_menu::show_statefulset_context_menu;
 use crate::ui::theme::Theme;
 use crate::ui::widgets;
 
-const ROW_HEIGHT: f32 = Theme::ROW_HEIGHT;
-
 pub struct TableState {
     pub selected: Option<RowKey>,
     pub checked: HashSet<RowKey>,
     pub filter: String,
     pub sort: SortState,
+    /// Body row height. The header stays fixed; compact = 24px, comfortable = 28px.
+    pub row_height: f32,
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            checked: HashSet::new(),
+            filter: String::new(),
+            sort: SortState::default(),
+            row_height: Theme::ROW_HEIGHT,
+        }
+    }
 }
 
 /// Stable row identity. Indices shift when the list is sorted, filtered or
@@ -296,7 +308,7 @@ pub fn show_cronjob_jobs(ui: &mut Ui, cronjob_name: &str, job_rows: &[ResourceRo
             header.col(|ui| header_cell(ui, "Status"));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, owned.len(), |mut row| {
+            body.rows(Theme::ROW_HEIGHT, owned.len(), |mut row| {
                 let resource = owned[row.index()];
                 row.col(|ui| {
                     text_cell(ui, &resource.name, false, Some(Theme::TEXT));
@@ -347,7 +359,7 @@ fn show_service_table(
             header.col(|ui| header_cell(ui, ""));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
                 let selected = state.is_selected(resource);
@@ -423,7 +435,7 @@ fn show_deployment_table(
             header.col(|ui| header_cell(ui, ""));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
                 let selected = state.is_selected(resource);
@@ -499,7 +511,7 @@ fn show_cronjob_table(
             header.col(|ui| header_cell(ui, ""));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
                 let selected = state.is_selected(resource);
@@ -580,7 +592,7 @@ fn show_pod_table(
             header.col(|ui| sortable_header(ui, "Status", SortColumn::Status, &mut sort));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
                 let selected = state.is_selected(resource);
@@ -700,7 +712,7 @@ fn show_default_table(
             header.col(|ui| sortable_header(ui, "Status", SortColumn::Status, &mut sort));
         })
         .body(|body| {
-            body.rows(ROW_HEIGHT, filtered.len(), |mut row| {
+            body.rows(state.row_height, filtered.len(), |mut row| {
                 let row_index = row.index();
                 let (original_idx, resource) = filtered[row_index];
                 let selected = state.is_selected(resource);
@@ -1026,7 +1038,7 @@ pub fn show_overview(
                     header.col(|ui| header_cell(ui, "Mem cap"));
                 })
                 .body(|body| {
-                    body.rows(ROW_HEIGHT, dash.nodes.len(), |mut row| {
+                    body.rows(Theme::ROW_HEIGHT, dash.nodes.len(), |mut row| {
                         let node = &dash.nodes[row.index()];
                         row.col(|ui| text_cell(ui, &node.name, false, Some(Theme::TEXT)));
                         row.col(|ui| status_cell(ui, &node.ready, false));
@@ -1086,12 +1098,7 @@ mod tests {
 
     #[test]
     fn selection_follows_the_row_when_the_list_is_reordered() {
-        let mut state = TableState {
-            selected: None,
-            checked: HashSet::new(),
-            filter: String::new(),
-            sort: SortState::default(),
-        };
+        let mut state = TableState::default();
         let rows = [
             row("a", "default", "1/1", "Running", "2m"),
             row("b", "default", "1/1", "Running", "3d"),
@@ -1104,12 +1111,7 @@ mod tests {
 
     #[test]
     fn reconcile_drops_vanished_selection() {
-        let mut state = TableState {
-            selected: None,
-            checked: HashSet::new(),
-            filter: String::new(),
-            sort: SortState::default(),
-        };
+        let mut state = TableState::default();
         let rows = [row("a", "default", "1/1", "Running", "2m")];
         state.select(&rows[0]);
         state.reconcile(&[]);

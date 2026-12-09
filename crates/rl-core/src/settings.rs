@@ -51,6 +51,9 @@ pub struct AppSettings {
     /// `$EDITOR`; `None` = use env vars / `vi` fallback.
     #[serde(default)]
     pub editor: Option<String>,
+    /// Table row density: `compact` or `comfortable` (default).
+    #[serde(default)]
+    pub density: Option<String>,
     /// Last GUI window geometry (restored on next launch).
     #[serde(default)]
     pub window_width: Option<f32>,
@@ -84,6 +87,7 @@ impl Default for AppSettings {
             use_native_port_forward: true,
             external_logs: true,
             editor: None,
+            density: None,
             window_width: None,
             window_height: None,
             window_x: None,

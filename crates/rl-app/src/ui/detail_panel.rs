@@ -284,7 +284,7 @@ pub fn show_content(ui: &mut Ui, state: &mut DetailState, search: &mut DetailSea
             .max_height(scroll_height)
             .show(ui, |ui| {
                 if search.query.is_empty() || !state.supports_search() {
-                    selectable_readonly_text(ui, text);
+                    selectable_text(ui, text, state.tab == DetailTab::Describe);
                     return;
                 }
 
@@ -471,15 +471,69 @@ fn render_line_with_highlights(
 }
 
 /// Read-only multiline text that supports click-drag selection and Ctrl+C copy.
-fn selectable_readonly_text(ui: &mut Ui, text: &str) {
+/// Read-only text with optional YAML key/comment tinting. Selection and copy
+/// still work; writes go to a throwaway buffer so the view stays read-only.
+fn selectable_text(ui: &mut Ui, text: &str, tint_yaml: bool) {
     let mut buffer = text;
+    let mut layouter = |ui: &Ui, layout_text: &str, wrap_width: f32| {
+        let mut job = if tint_yaml {
+            yaml_layout_job(layout_text)
+        } else {
+            plain_layout_job(layout_text)
+        };
+        job.wrap.max_width = wrap_width;
+        ui.fonts(|fonts| fonts.layout_job(job))
+    };
     ui.add(
         TextEdit::multiline(&mut buffer)
             .font(egui::TextStyle::Monospace)
             .desired_width(f32::INFINITY)
             .interactive(true)
-            .frame(false),
+            .frame(false)
+            .layouter(&mut layouter),
     );
+}
+
+fn text_format(color: egui::Color32) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: egui::FontId::monospace(12.5),
+        color,
+        ..Default::default()
+    }
+}
+
+fn plain_layout_job(text: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(text, 0.0, text_format(Theme::TEXT));
+    job
+}
+
+/// Colour YAML keys and comments. Cheap line scan, good enough for a detail
+/// pane; no full YAML parse.
+fn yaml_layout_job(text: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for raw in text.split_inclusive('\n') {
+        let (body, newline) = match raw.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (raw, ""),
+        };
+        let trimmed = body.trim_start();
+        if trimmed.starts_with('#') {
+            job.append(raw, 0.0, text_format(Theme::TEXT_MUTED));
+            continue;
+        }
+        match body.split_once(':') {
+            Some((key, value))
+                if !key.ends_with("http") && !key.ends_with("https") && !key.ends_with('"') =>
+            {
+                job.append(key, 0.0, text_format(Theme::ACCENT));
+                job.append(":", 0.0, text_format(Theme::TEXT_MUTED));
+                job.append(&format!("{value}{newline}"), 0.0, text_format(Theme::TEXT));
+            }
+            _ => job.append(raw, 0.0, text_format(Theme::TEXT)),
+        }
+    }
+    job
 }
 
 fn tab_btn(ui: &mut Ui, active: &mut DetailTab, tab: DetailTab, label: &str) {

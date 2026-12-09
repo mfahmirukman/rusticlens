@@ -146,10 +146,12 @@ impl RusticlensApp {
             backend,
             sidebar: SidebarState::default(),
             table: TableState {
-                selected: None,
-                checked: std::collections::HashSet::new(),
-                filter: String::new(),
-                sort: Default::default(),
+                row_height: if settings.density.as_deref() == Some("compact") {
+                    24.0
+                } else {
+                    Theme::ROW_HEIGHT
+                },
+                ..TableState::default()
             },
             detail: DetailState {
                 tab: DetailTab::Describe,
@@ -620,6 +622,24 @@ impl RusticlensApp {
             kind: self.sidebar.selected_kind,
             container: self.selected_container.clone(),
         });
+    }
+
+    fn toggle_density(&mut self) {
+        self.table.row_height = if self.table.row_height < Theme::ROW_HEIGHT {
+            Theme::ROW_HEIGHT
+        } else {
+            24.0
+        };
+        let mut settings = rl_core::load_settings();
+        settings.density = Some(
+            if self.table.row_height < Theme::ROW_HEIGHT {
+                "compact"
+            } else {
+                "comfortable"
+            }
+            .to_owned(),
+        );
+        let _ = rl_core::save_settings(&settings);
     }
 
     fn persist_pinned_contexts(&self) {
@@ -1708,6 +1728,31 @@ impl eframe::App for RusticlensApp {
                             .size(11.0)
                             .color(Theme::TEXT_MUTED),
                         );
+                        ui.separator();
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 16.0;
+                            let compact = self.table.row_height < Theme::ROW_HEIGHT;
+                            let label = if compact {
+                                "Compact rows"
+                            } else {
+                                "Comfortable rows"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .size(10.5)
+                                            .color(Theme::TEXT_MUTED),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Toggle table row density")
+                                .clicked()
+                            {
+                                self.toggle_density();
+                            }
+                        });
+                        ui.separator();
                         if !self.status_message.is_empty() {
                             ui.separator();
                             ui.label(

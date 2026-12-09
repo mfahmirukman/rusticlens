@@ -1,7 +1,9 @@
 use egui::{ScrollArea, TextWrapMode, Ui};
 
+use crate::ui::icons::Icon;
 use crate::ui::log_tabs::LogTab;
 use crate::ui::theme::Theme;
+use crate::ui::widgets;
 
 const SCROLL_LOAD_THRESHOLD: f32 = 24.0;
 /// Fixed row height for virtual scrolling (monospace ~13px + spacing).
@@ -137,54 +139,27 @@ pub fn show_tab_content(
     let mut action = LogContentAction::default();
 
     let Some(tab) = tab else {
-        ui.add_space(28.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("No log stream")
-                    .size(15.0)
-                    .strong()
-                    .color(Theme::TEXT_MUTED),
-            );
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new("Double-click a pod, press L, or use the context menu.")
-                    .small()
-                    .color(Theme::TEXT_MUTED),
-            );
-        });
+        widgets::empty_state(
+            ui,
+            Icon::Search,
+            "No log stream",
+            "Double-click a pod, press L, or use the context menu.",
+        );
         return action;
     };
 
     ui.horizontal(|ui| {
+        widgets::chip(ui, &tab.pod_name, Theme::ACCENT);
         ui.label(
-            egui::RichText::new(format!("Pod: {}", tab.pod_name))
-                .strong()
-                .color(Theme::ACCENT),
-        );
-        ui.separator();
-        ui.label(
-            egui::RichText::new(format!("ns: {}", tab.namespace))
-                .small()
+            egui::RichText::new(&tab.namespace)
+                .size(11.0)
                 .color(Theme::TEXT_MUTED),
         );
-        if tab.loading_older {
-            ui.label(
-                egui::RichText::new("Loading older logs...")
-                    .small()
-                    .color(Theme::TEXT_MUTED),
-            );
-        } else if !tab.has_more_older && !tab.is_empty() {
-            ui.label(
-                egui::RichText::new("Beginning of log")
-                    .small()
-                    .color(Theme::TEXT_MUTED),
-            );
-        }
         if !tab.containers.is_empty() {
             let selected = tab.container.as_deref().unwrap_or("-");
             egui::ComboBox::from_id_salt(("log_container", tab.id))
-                .selected_text(selected)
-                .width(140.0)
+                .selected_text(egui::RichText::new(selected).size(11.0))
+                .width(150.0)
                 .show_ui(ui, |ui| {
                     for c in &tab.containers {
                         let active = tab.container.as_deref() == Some(c.name.as_str());
@@ -193,6 +168,19 @@ pub fn show_tab_content(
                         }
                     }
                 });
+        }
+        if tab.loading_older {
+            ui.label(
+                egui::RichText::new("Loading older logs...")
+                    .size(11.0)
+                    .color(Theme::TEXT_MUTED),
+            );
+        } else if !tab.has_more_older && !tab.is_empty() {
+            ui.label(
+                egui::RichText::new("Beginning of log")
+                    .size(11.0)
+                    .color(Theme::TEXT_MUTED),
+            );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
@@ -212,45 +200,54 @@ pub fn show_tab_content(
             {
                 action.export_logs = true;
             }
-            ui.checkbox(&mut state.show_timestamps, "Show timestamps");
-            ui.checkbox(&mut state.word_wrap, "Word wrap");
-            ui.checkbox(&mut state.follow_tail, "Follow tail");
-            let filter_response = ui.add(
-                egui::TextEdit::singleline(&mut state.log_filter)
-                    .hint_text("Search logs (/)...")
-                    .desired_width(140.0),
-            );
-            if state.focus_filter {
-                filter_response.request_focus();
-                state.focus_filter = false;
-            }
-            if filter_response.changed() {
-                state.filter_match_index = 0;
-                tab.scroll_to_match_row = Some(0);
-            }
-            if filter_response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                let match_count = tab.matching_indices(&state.log_filter.to_lowercase()).len();
-                if ui.input(|i| i.modifiers.shift) {
-                    prev_log_match(state, match_count);
-                } else {
-                    next_log_match(state, match_count);
-                }
-                tab.scroll_to_match_row = Some(state.filter_match_index);
-            }
         });
     });
 
-    if !state.log_filter.is_empty() {
-        let matches = tab.matching_indices(&state.log_filter.to_lowercase());
-        if state.filter_match_index >= matches.len() && !matches.is_empty() {
-            state.filter_match_index = matches.len() - 1;
-        }
-        ui.horizontal(|ui| {
+    let matches = if state.log_filter.is_empty() {
+        Vec::new()
+    } else {
+        tab.matching_indices(&state.log_filter.to_lowercase())
+    };
+    if state.filter_match_index >= matches.len() && !matches.is_empty() {
+        state.filter_match_index = matches.len() - 1;
+    }
+
+    ui.horizontal(|ui| {
+        egui::Frame::new()
+            .fill(Theme::INPUT_BG)
+            .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER))
+            .corner_radius(egui::CornerRadius::same(Theme::RADIUS_S))
+            .inner_margin(egui::Margin::symmetric(7, 3))
+            .show(ui, |ui| {
+                let filter_response = ui.add(
+                    egui::TextEdit::singleline(&mut state.log_filter)
+                        .frame(false)
+                        .hint_text("Search logs (/)...")
+                        .desired_width(200.0),
+                );
+                if state.focus_filter {
+                    filter_response.request_focus();
+                    state.focus_filter = false;
+                }
+                if filter_response.changed() {
+                    state.filter_match_index = 0;
+                    tab.scroll_to_match_row = Some(0);
+                }
+                if filter_response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if ui.input(|i| i.modifiers.shift) {
+                        prev_log_match(state, matches.len());
+                    } else {
+                        next_log_match(state, matches.len());
+                    }
+                    tab.scroll_to_match_row = Some(state.filter_match_index);
+                }
+            });
+        if !state.log_filter.is_empty() {
             if matches.is_empty() {
                 ui.label(
                     egui::RichText::new("No matches")
-                        .small()
-                        .color(Theme::TEXT_MUTED),
+                        .size(11.0)
+                        .color(Theme::WARNING),
                 );
             } else {
                 ui.label(
@@ -259,7 +256,7 @@ pub fn show_tab_content(
                         state.filter_match_index + 1,
                         matches.len()
                     ))
-                    .small()
+                    .size(11.0)
                     .color(Theme::TEXT_MUTED),
                 );
                 if ui
@@ -283,8 +280,13 @@ pub fn show_tab_content(
                 state.log_filter.clear();
                 state.filter_match_index = 0;
             }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.checkbox(&mut state.follow_tail, "Follow tail");
+            ui.checkbox(&mut state.word_wrap, "Word wrap");
+            ui.checkbox(&mut state.show_timestamps, "Timestamps");
         });
-    }
+    });
 
     if state.save_dialog_open {
         let mut close_save = false;
@@ -413,7 +415,7 @@ pub fn show_tab_content(
                                                 egui::Label::new(
                                                     egui::RichText::new(&shown)
                                                         .monospace()
-                                                        .color(Theme::TEXT),
+                                                        .color(log_line_color(&shown)),
                                                 )
                                                 .wrap_mode(wrap_mode)
                                                 .selectable(true),
@@ -490,6 +492,24 @@ pub fn show_tab_content(
 
 fn log_row_pitch(ui: &Ui) -> f32 {
     LOG_LINE_HEIGHT + ui.spacing().item_spacing.y
+}
+
+/// Tint whole lines by severity. Cheap substring scan: logs are already
+/// ANSI-stripped at ingest, so there is no structured level to read.
+/// ponytail: no per-token ANSI spans; add when a real ANSI parser is needed.
+fn log_line_color(line: &str) -> egui::Color32 {
+    let upper = line.to_ascii_uppercase();
+    if upper.contains("ERROR") || upper.contains("FATAL") || upper.contains("PANIC") {
+        Theme::ERROR
+    } else if upper.contains("WARN") {
+        Theme::WARNING
+    } else if upper.contains("DEBUG") || upper.contains("TRACE") {
+        Theme::TEXT_MUTED
+    } else if upper.contains("INFO") {
+        Theme::SUCCESS
+    } else {
+        Theme::TEXT
+    }
 }
 
 fn truncate_tab_title(name: &str) -> String {

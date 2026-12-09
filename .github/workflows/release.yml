@@ -37,6 +37,12 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
+      # rust-toolchain.toml pins a specific channel, so cargo ignores the stable
+      # toolchain above and the extra macOS targets must be added to the pinned one.
+      - name: Add macOS targets to pinned toolchain
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Install Linux GUI dependencies

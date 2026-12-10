@@ -2,9 +2,33 @@
 
 A native Rust Kubernetes IDE — a lightweight Freelens/Lens alternative without Electron.
 
-Built with **egui** for the desktop UI, **ratatui** for the terminal UI, and **kube-rs** for cluster communication. Typical GUI memory use is ~100–150 MB RSS (egui + async runtime + cluster watches), vs 300–800+ MB for Electron-based clients.
+Built with **egui** for the desktop UI, **ratatui** for the terminal UI, and **kube-rs** for cluster communication. One process, ~137 MB RSS idle, no Electron. [Measured comparison below](#comparison-with-freelens).
 
 **Current version: 0.7.3**
+
+## Comparison with FreeLens
+
+Measured Dec 2026 on the same host (X11/Xwayland, 1920x1080), both clients
+pointed at the same kubeconfig and connected before sampling. RSS is the sum of
+the whole process tree after the UI settled; FreeLens from Flatpak 2.1.0,
+rusticlens 0.7.3 from the published release tarball.
+
+| | rusticlens 0.7.3 | FreeLens 2.1.0 |
+|---|---|---|
+| Runtime | native Rust (egui) | Electron + TypeScript |
+| Idle memory | **137 MB, 1 process** | 740-900 MB, 10-12 processes |
+| Install size | **25 MB** GUI binary (+12 MB TUI; 15.4 MB tarball) | 587 MB Flatpak |
+| Time to cluster connected | **~0.5 s** | 60-80 s to first window on this host |
+| Terminal UI | yes (`rusticlens-tui`) | no |
+| Extensions | TOML `on_connect` hooks | npm extension API |
+| Packages | tarball/zip, AUR/Debian/Flatpak/Homebrew manifests | deb, rpm, AppImage, Flatpak, Snap, Homebrew, WinGet, Scoop, AUR |
+
+Numbers move with cluster size, cache state and platform. Reproduce with:
+launch the client, connect, wait for idle, then sum RSS over the process tree.
+
+Feature-wise FreeLens remains ahead on extension ecosystem, Helm chart install,
+Monaco YAML editing, Prometheus dashboards and node operations; see the
+[roadmap](docs/ROADMAP.md).
 
 ## What's implemented
 

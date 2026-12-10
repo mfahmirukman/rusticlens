@@ -108,7 +108,10 @@ jobs:
   macos-universal:
     name: build (macos-universal)
     needs: build
-    runs-on: macos-latest
+    # Intel image on purpose: arm64 hosted runners have been starved of
+    # capacity and cancelled this job mid-queue ("job was not acquired").
+    # lipo and codesign work identically on x86_64; macos-13 is retired.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/download-artifact@v4
         with:

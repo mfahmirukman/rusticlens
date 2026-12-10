@@ -6,6 +6,22 @@ Built with **egui** for the desktop UI, **ratatui** for the terminal UI, and **k
 
 **Current version: 0.7.3**
 
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mfahmirukman/rusticlens/develop/scripts/install.sh | bash
+```
+
+Installs `rusticlens` and `rusticlens-tui` from the latest GitHub Release into
+`~/.local/bin` (override with `PREFIX=...`). On macOS or Linux with Homebrew:
+
+```bash
+brew install mfahmirukman/rusticlens/rusticlens
+```
+
+Tarballs and checksums are on the
+[releases page](https://github.com/mfahmirukman/rusticlens/releases).
+
 ## Comparison with FreeLens
 
 Measured Dec 2026 on the same host (X11/Xwayland, 1920x1080), both clients
@@ -51,7 +67,7 @@ Monaco YAML editing, Prometheus dashboards and node operations; see the
 | Dark / light theme | Yes | Yes |
 | TOML plugins (`on_connect`) | Yes | Yes |
 
-See [Roadmap](docs/ROADMAP.md) for version history (v0.1–v0.5) and future work.
+See [Roadmap](docs/ROADMAP.md) for version history (v0.1–v0.7) and future work.
 
 ## Features (GUI)
 
@@ -251,7 +267,7 @@ These are current behavioral limits worth knowing before daily use:
 
 ### General
 - **Early-stage** — error handling and edge cases (RBAC denied, very large clusters) are still being hardened. Watches now restart with capped backoff and failures are surfaced in the footer.
-- **No automated E2E tests** against a live cluster in CI; manual verification with kind/minikube is recommended after changes. TUI render smoke tests and a pinned toolchain are in place.
+- **CI coverage** — unit tests plus a `kind` API smoke test (`crates/rl-core/tests/kind_smoke.rs`) run in GitHub Actions. There is no full GUI E2E; manual verification with kind/minikube is still recommended after UI changes.
 
 Please [open an issue](https://github.com/mfahmirukman/rusticlens/issues) if you hit something not listed here.
 

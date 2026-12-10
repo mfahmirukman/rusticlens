@@ -1,19 +1,19 @@
 class Rusticlens < Formula
   desc "Native Rust Kubernetes IDE (GUI + TUI, no Electron)"
   homepage "https://github.com/mfahmirukman/rusticlens"
-  version "0.7.1"
+  version "0.7.3"
   license "MIT"
 
   on_macos do
     url "https://github.com/mfahmirukman/rusticlens/releases/download/v#{version}/rusticlens-#{version}-macos-universal.tar.gz"
     # Update on each release: sha256 of the macos-universal tarball.
-    sha256 "d72750868d57f206fa853b2e4202e955d6c4226d45b998c0ae5d7ec2ddb860e0"
+    sha256 "4a0b0ea1a1d988aa4d69148726adc07040f7cf25808dd7c3aa327c7f1805bc9d"
   end
 
   on_linux do
     url "https://github.com/mfahmirukman/rusticlens/releases/download/v#{version}/rusticlens-#{version}-linux-x86_64.tar.gz"
     # Update on each release: sha256 of the linux-x86_64 tarball.
-    sha256 "1d2f0f9a6ae4a385a5ca0f1047a4c37412616c9a12311e52650b9b7dcbd8bc86"
+    sha256 "60b5b8bb36f031f367bccca58c79d37824c2a6796b7a5480c83b869cebdc78f4"
   end
 
   def install

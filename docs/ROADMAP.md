@@ -52,6 +52,24 @@
 - [x] Multi-cluster tabs (context tab bar + persisted open tabs)
 - [x] Packaging scaffolds: Flatpak, .deb, Homebrew formula
 
+## v0.6 (done)
+
+- [x] TUI: pod/service logs pop out to a new terminal window, preferring the emulator hosting the session
+- [x] TUI: configurable YAML editor (`--editor`) with first-run picker
+- [x] TUI: full cursor editing in input dialogs, immediate redraw after editor returns
+- [x] TUI: non-blocking kind loads; mouse modes restored on quit/SIGTERM/kill
+- [x] Shared cluster manager between GUI and TUI with on-disk cache and soft-refuse on stacked exclusive ops
+- [x] Reliability hardening: locks released during network I/O, bounded tasks, safer config writes
+
+## v0.7 (done)
+
+- [x] GUI design-system rebuild: painter icon set, widget primitives, one top bar, 56px icon rail, per-resource sidebar icons
+- [x] Bundled Inter + JetBrains Mono, Lens/Freelens-inspired dark palette
+- [x] Log severity tint, YAML syntax tint, persisted row density (compact/comfortable)
+- [x] Sortable tables, metrics charts, stable selection across refreshes
+- [x] DaemonSets, ReplicaSets, HorizontalPodAutoscalers
+- [x] 0.7.2/0.7.3 UX fixes: searchable namespace picker, log search jumps, fixed-width cluster settings, rail pins survive restarts, log panel hidden until a log tab is open
+
 ## Non-goals
 
 - Replacing `kubectl` for scripting/automation

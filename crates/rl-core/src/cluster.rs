@@ -19,12 +19,14 @@ use crate::resources::{CrdTarget, ResourceKind};
 use crate::settings::{
     load_settings, pick_namespace_for_context, remember_namespace_for_context, save_settings,
 };
-use crate::store::{ResourceSnapshot, WatchController};
+use crate::store::{
+    client_snapshot, install_client, shared_client, ResourceSnapshot, SharedClient, WatchController,
+};
 
 /// Manages cluster connection, namespace selection, and resource watches.
 pub struct ClusterManager {
     context: String,
-    client: Client,
+    client: SharedClient,
     namespace: String,
     watch: WatchController,
     crd_targets: Vec<CrdTarget>,
@@ -79,7 +81,7 @@ impl ClusterManager {
 
         let mut manager = Self {
             context: context.to_string(),
-            client,
+            client: shared_client(client),
             namespace,
             watch: WatchController::new(),
             crd_targets,
@@ -105,8 +107,8 @@ impl ClusterManager {
         &self.namespace
     }
 
-    pub fn client(&self) -> &Client {
-        &self.client
+    pub fn client(&self) -> Client {
+        client_snapshot(&self.client)
     }
 
     pub fn crd_targets(&self) -> &[CrdTarget] {
@@ -129,7 +131,7 @@ impl ClusterManager {
 
         self.plugins.notify_disconnected(&self.context);
         self.watch.stop_all().await;
-        self.client = client;
+        install_client(&self.client, client);
         self.discovery = OnceCell::new();
         self.context = context.to_string();
         self.namespace = namespace;
@@ -138,7 +140,7 @@ impl ClusterManager {
         if let Some(cached) = self.crd_cache.get(context).cloned() {
             self.crd_targets = cached;
         } else {
-            self.crd_targets = list_crds(&self.client).await.unwrap_or_default();
+            self.crd_targets = list_crds(&self.client()).await.unwrap_or_default();
             self.crd_cache
                 .insert(context.to_string(), self.crd_targets.clone());
         }
@@ -164,7 +166,12 @@ impl ClusterManager {
 
     pub async fn set_active_kind(&mut self, kind: ResourceKind) -> Result<()> {
         self.watch
-            .ensure_only_kind(self.client.clone(), self.namespace.clone(), kind)
+            .ensure_only_kind(
+                self.client.clone(),
+                self.context.clone(),
+                self.namespace.clone(),
+                kind,
+            )
             .await?;
         // Helm releases are fetched on demand by `list_rows` (non-watch kind). We
         // deliberately do NOT call `list_initial_rows` here — that blocked the input
@@ -178,7 +185,7 @@ impl ClusterManager {
     }
 
     pub async fn list_namespaces(&self) -> Result<Vec<String>> {
-        Self::list_namespaces_for(&self.client).await
+        Self::list_namespaces_for(&self.client()).await
     }
 
     /// List namespaces without a manager lock (for background refresh tasks).
@@ -208,7 +215,7 @@ impl ClusterManager {
             return Ok(self.watch.snapshot(kind).rows);
         }
         Self::list_rows_in_scope(
-            &self.client,
+            &self.client(),
             &self.namespace,
             kind,
             self.selected_crd.as_ref(),
@@ -220,7 +227,7 @@ impl ClusterManager {
     /// manager lock before the network call.
     pub fn list_scope(&self) -> (Client, String, Option<CrdTarget>) {
         (
-            self.client.clone(),
+            self.client(),
             self.namespace.clone(),
             self.selected_crd.clone(),
         )
@@ -251,7 +258,7 @@ impl ClusterManager {
     pub async fn renew_client(&mut self) -> Result<()> {
         let config = config_for_context(&self.context).await?;
         let client = Client::try_from(config).map_err(auth_hint)?;
-        self.client = client;
+        install_client(&self.client, client);
         self.discovery = OnceCell::new();
         Ok(())
     }
@@ -263,7 +270,12 @@ impl ClusterManager {
         self.watch.stop_all().await;
         if kind.uses_watch() {
             self.watch
-                .start_kind(self.client.clone(), self.namespace.clone(), kind)
+                .start_kind(
+                    self.client.clone(),
+                    self.context.clone(),
+                    self.namespace.clone(),
+                    kind,
+                )
                 .await?;
         }
         Ok(())
@@ -272,7 +284,7 @@ impl ClusterManager {
     /// Revealed YAML — used by the edit flow so saving preserves secret data.
     pub async fn resource_yaml(&self, kind: ResourceKind, name: &str) -> Result<String> {
         ops::get_resource_yaml(
-            &self.client,
+            &self.client(),
             &self.namespace,
             kind,
             name,
@@ -289,7 +301,7 @@ impl ClusterManager {
             Ok("1" | "true" | "TRUE" | "yes" | "YES")
         );
         ops::get_resource_yaml(
-            &self.client,
+            &self.client(),
             &self.namespace,
             kind,
             name,
@@ -301,7 +313,7 @@ impl ClusterManager {
 
     pub async fn delete_resource(&self, kind: ResourceKind, name: &str, force: bool) -> Result<()> {
         ops::delete_resource(
-            &self.client,
+            &self.client(),
             &self.namespace,
             kind,
             name,
@@ -312,50 +324,50 @@ impl ClusterManager {
     }
 
     pub async fn trigger_cronjob(&self, name: &str, job_name: Option<&str>) -> Result<()> {
-        ops::trigger_cronjob(&self.client, &self.namespace, name, job_name).await
+        ops::trigger_cronjob(&self.client(), &self.namespace, name, job_name).await
     }
 
     pub async fn set_cronjob_suspended(&self, name: &str, suspend: bool) -> Result<()> {
-        ops::set_cronjob_suspended(&self.client, &self.namespace, name, suspend).await
+        ops::set_cronjob_suspended(&self.client(), &self.namespace, name, suspend).await
     }
 
     pub async fn restart_deployment(&self, name: &str) -> Result<()> {
-        ops::restart_deployment(&self.client, &self.namespace, name).await
+        ops::restart_deployment(&self.client(), &self.namespace, name).await
     }
 
     pub async fn restart_statefulset(&self, name: &str) -> Result<()> {
-        ops::restart_statefulset(&self.client, &self.namespace, name).await
+        ops::restart_statefulset(&self.client(), &self.namespace, name).await
     }
 
     pub async fn restart_daemonset(&self, name: &str) -> Result<()> {
-        ops::restart_daemonset(&self.client, &self.namespace, name).await
+        ops::restart_daemonset(&self.client(), &self.namespace, name).await
     }
 
     pub async fn scale_deployment(&self, name: &str, replicas: i32) -> Result<()> {
-        ops::scale_deployment(&self.client, &self.namespace, name, replicas).await
+        ops::scale_deployment(&self.client(), &self.namespace, name, replicas).await
     }
 
     pub async fn scale_statefulset(&self, name: &str, replicas: i32) -> Result<()> {
-        ops::scale_statefulset(&self.client, &self.namespace, name, replicas).await
+        ops::scale_statefulset(&self.client(), &self.namespace, name, replicas).await
     }
 
     pub async fn scale_replicaset(&self, name: &str, replicas: i32) -> Result<()> {
-        ops::scale_replicaset(&self.client, &self.namespace, name, replicas).await
+        ops::scale_replicaset(&self.client(), &self.namespace, name, replicas).await
     }
 
     pub async fn apply_yaml(&self, yaml: &str) -> Result<Vec<String>> {
         let discovery = self
             .discovery
-            .get_or_try_init(|| async { Discovery::new(self.client.clone()).run().await })
+            .get_or_try_init(|| async { Discovery::new(self.client()).run().await })
             .await
             .map_err(Error::from)?;
         // Server-side apply without `force`: surface field-manager conflicts
         // instead of silently clobbering fields owned by another controller.
-        ops::apply_yaml(&self.client, &self.namespace, yaml, discovery, false).await
+        ops::apply_yaml(&self.client(), &self.namespace, yaml, discovery, false).await
     }
 
     pub async fn fetch_dashboard(&self) -> Result<crate::ClusterDashboard> {
-        crate::dashboard::fetch_cluster_dashboard(&self.client).await
+        crate::dashboard::fetch_cluster_dashboard(&self.client()).await
     }
 
     pub async fn fetch_pod_logs_tail(
@@ -366,7 +378,7 @@ impl ClusterManager {
         tail_lines: i64,
     ) -> Result<Vec<String>> {
         ops::fetch_pod_logs_tail(
-            &self.client,
+            &self.client(),
             &self.namespace,
             pod_name,
             container,
@@ -383,7 +395,7 @@ impl ClusterManager {
         since_time: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<String>> {
         ops::fetch_pod_logs_since(
-            &self.client,
+            &self.client(),
             &self.namespace,
             pod_name,
             container,
@@ -393,19 +405,19 @@ impl ClusterManager {
     }
 
     pub async fn resource_events(&self, kind: ResourceKind, name: &str) -> Result<Vec<EventRow>> {
-        list_events_for_resource(&self.client, &self.namespace, kind.api_kind(), name).await
+        list_events_for_resource(&self.client(), &self.namespace, kind.api_kind(), name).await
     }
 
     pub async fn pod_containers(&self, pod_name: &str) -> Result<Vec<ContainerInfo>> {
-        list_pod_containers(&self.client, &self.namespace, pod_name).await
+        list_pod_containers(&self.client(), &self.namespace, pod_name).await
     }
 
     pub async fn pods_for_service(&self, service_name: &str) -> Result<ops::ServicePods> {
-        ops::list_pods_for_service(&self.client, &self.namespace, service_name).await
+        ops::list_pods_for_service(&self.client(), &self.namespace, service_name).await
     }
 
     pub async fn pod_metrics(&self) -> Result<Vec<PodMetricSummary>> {
-        list_pod_metrics(&self.client, &self.namespace).await
+        list_pod_metrics(&self.client(), &self.namespace).await
     }
 
     pub fn persist_settings(&self, kind: ResourceKind, container: Option<&str>) {
@@ -428,7 +440,7 @@ impl ClusterManager {
         tx: Sender<String>,
         err_tx: Sender<String>,
     ) -> tokio::task::JoinHandle<()> {
-        let client = self.client.clone();
+        let client = self.client();
         let namespace = self.namespace.clone();
         tokio::spawn(async move {
             if let Err(err) = ops::stream_pod_logs(
@@ -455,7 +467,7 @@ impl ClusterManager {
         tx: Sender<String>,
         err_tx: Sender<String>,
     ) -> tokio::task::JoinHandle<()> {
-        let client = self.client.clone();
+        let client = self.client();
         let namespace = self.namespace.clone();
         tokio::spawn(async move {
             if let Err(err) =
@@ -493,6 +505,7 @@ mod tests {
     /// changes; a new `Client` from fresh config is the recovery path.
     #[tokio::test]
     async fn renew_client_reruns_exec_plugin() {
+        let _env = crate::config::ENV_LOCK.lock().await;
         let dir = std::env::temp_dir().join(format!(
             "rusticlens-renew-test-{}-{}",
             std::process::id(),
@@ -529,7 +542,7 @@ mod tests {
         let client = Client::try_from(config).unwrap();
         let mut manager = ClusterManager {
             context: "tst".into(),
-            client,
+            client: shared_client(client),
             namespace: "default".into(),
             watch: WatchController::new(),
             crd_targets: Vec::new(),

@@ -19,6 +19,66 @@ use crate::helm;
 use crate::kinds_ext;
 use crate::resources::{format_age, pod_ready_string, ResourceKind, ResourceRow};
 
+/// Client shared between `ClusterManager` and its watch tasks so an auth
+/// failure can renew credentials in the watcher and immediately expose the
+/// fresh client to every manager operation.
+pub(crate) type SharedClient = Arc<std::sync::RwLock<Client>>;
+
+pub(crate) fn shared_client(client: Client) -> SharedClient {
+    Arc::new(std::sync::RwLock::new(client))
+}
+
+pub(crate) fn client_snapshot(client: &SharedClient) -> Client {
+    client
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub(crate) fn install_client(shared: &SharedClient, client: Client) {
+    *shared
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = client;
+}
+
+#[derive(Clone, Default)]
+struct AuthSignal {
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl AuthSignal {
+    fn trigger(&self) {
+        // notify_one stores a permit if nobody is awaiting yet.
+        self.notify.notify_one();
+    }
+}
+
+tokio::task_local! {
+    static AUTH_SIGNAL: AuthSignal;
+}
+
+fn is_auth_error(err: &kube::Error) -> bool {
+    matches!(err, kube::Error::Api(resp) if resp.code == 401 || resp.code == 403)
+}
+
+fn watcher_auth_error(err: &kube::runtime::watcher::Error) -> bool {
+    use kube::runtime::watcher::Error as W;
+    match err {
+        W::InitialListFailed(e) | W::WatchStartFailed(e) | W::WatchFailed(e) => is_auth_error(e),
+        W::WatchError(resp) => resp.code == 401 || resp.code == 403,
+        W::NoResourceVersion => false,
+    }
+}
+
+/// Log a watch error and, if it is an auth failure, wake the owning watch
+/// task so it can re-run the kubeconfig exec plugin (e.g. renewed `tsh`).
+pub(crate) fn note_watch_error(err: &kube::runtime::watcher::Error) {
+    tracing::warn!(error = %err, "kubernetes watch error");
+    if watcher_auth_error(err) {
+        let _ = AUTH_SIGNAL.try_with(AuthSignal::trigger);
+    }
+}
+
 /// Snapshot of resources for UI rendering.
 #[derive(Debug, Clone, Default)]
 pub struct ResourceSnapshot {
@@ -86,7 +146,8 @@ impl WatchController {
 
     pub async fn ensure_only_kind(
         &mut self,
-        client: Client,
+        client: SharedClient,
+        context: String,
         namespace: String,
         kind: ResourceKind,
     ) -> Result<()> {
@@ -100,14 +161,15 @@ impl WatchController {
             self.stop_kind(k).await;
         }
         if kind.uses_watch() {
-            self.start_kind(client, namespace, kind).await?;
+            self.start_kind(client, context, namespace, kind).await?;
         }
         Ok(())
     }
 
     pub async fn start_kind(
         &mut self,
-        client: Client,
+        client: SharedClient,
+        context: String,
         namespace: String,
         kind: ResourceKind,
     ) -> Result<()> {
@@ -118,7 +180,7 @@ impl WatchController {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let state = Arc::clone(&self.state);
         let events = Arc::clone(&self.events);
-        let task = spawn_kind_watch(client, namespace, kind, state, cancel_rx, events);
+        let task = spawn_kind_watch(client, context, namespace, kind, state, cancel_rx, events);
         self.watches.insert(kind, KindWatch { cancel_tx, task });
         Ok(())
     }
@@ -232,7 +294,8 @@ fn apply_rows(guard: &mut StoreState, kind: ResourceKind, rows: Vec<ResourceRow>
 }
 
 fn spawn_kind_watch(
-    client: Client,
+    client: SharedClient,
+    context: String,
     namespace: String,
     kind: ResourceKind,
     state: Arc<RwLock<StoreState>>,
@@ -242,57 +305,143 @@ fn spawn_kind_watch(
     tokio::spawn(async move {
         let mut cancel_rx = cancel_rx;
         let mut backoff = std::time::Duration::from_secs(1);
+        let mut auth_backoff = std::time::Duration::from_secs(1);
         loop {
-            let Some(stream) = stream_for_kind(&client, &namespace, kind) else {
-                return;
-            };
-            let progressed = run_kind_stream(stream, &state, kind, &mut cancel_rx).await;
+            let snapshot = client_snapshot(&client);
+            let signal = AuthSignal::default();
+            let end = AUTH_SIGNAL
+                .scope(signal.clone(), async {
+                    let Some(stream) = stream_for_kind(&snapshot, &namespace, kind) else {
+                        return StreamEnd::Stopped;
+                    };
+                    run_kind_stream(stream, &state, kind, &mut cancel_rx, &signal).await
+                })
+                .await;
             if *cancel_rx.borrow() {
                 return;
             }
-            if progressed {
-                backoff = std::time::Duration::from_secs(1);
-            }
-            tracing::warn!(
-                kind = ?kind,
-                "kubernetes watch stream ended; restarting in {:?}",
-                backoff
-            );
-            if let Ok(mut events) = events.lock() {
-                events.push_back(format!("watch for {:?} restarted (stream ended)", kind));
-                while events.len() > 100 {
-                    events.pop_front();
-                }
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(backoff) => {}
-                changed = cancel_rx.changed() => {
-                    if changed.is_err() || *cancel_rx.borrow() {
-                        return;
+            match end {
+                StreamEnd::Stopped => return,
+                StreamEnd::AuthFailed { progressed } => {
+                    if progressed {
+                        auth_backoff = std::time::Duration::from_secs(1);
                     }
+                    tracing::warn!(
+                        kind = ?kind,
+                        context = %context,
+                        "kubernetes watch auth failed; renewing credentials in {:?}",
+                        auth_backoff
+                    );
+                    push_event(
+                        &events,
+                        format!("watch for {kind:?} unauthorized; renewing credentials"),
+                    );
+                    // Renew until it works or the watch is cancelled. The wait
+                    // also rate-limits repeated `tsh` exec invocations while the
+                    // session is still logged out.
+                    loop {
+                        tokio::select! {
+                            _ = tokio::time::sleep(auth_backoff) => {}
+                            changed = cancel_rx.changed() => {
+                                if changed.is_err() || *cancel_rx.borrow() {
+                                    return;
+                                }
+                            }
+                        }
+                        auth_backoff = (auth_backoff * 2).min(std::time::Duration::from_secs(60));
+                        match renew_client_for(&context).await {
+                            Ok(new_client) => {
+                                install_client(&client, new_client);
+                                backoff = std::time::Duration::from_secs(1);
+                                tracing::info!(context = %context, kind = ?kind, "credentials renewed; restarting watch");
+                                push_event(
+                                    &events,
+                                    format!("credentials renewed; watch for {kind:?} restarted"),
+                                );
+                                break;
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    kind = ?kind,
+                                    error = %err,
+                                    "credential renewal failed; retrying in {:?}",
+                                    auth_backoff
+                                );
+                                push_event(&events, format!("credential renewal failed: {err}"));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                StreamEnd::Ended { progressed } => {
+                    if progressed {
+                        backoff = std::time::Duration::from_secs(1);
+                    }
+                    tracing::warn!(
+                        kind = ?kind,
+                        "kubernetes watch stream ended; restarting in {:?}",
+                        backoff
+                    );
+                    push_event(
+                        &events,
+                        format!("watch for {:?} restarted (stream ended)", kind),
+                    );
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        changed = cancel_rx.changed() => {
+                            if changed.is_err() || *cancel_rx.borrow() {
+                                return;
+                            }
+                        }
+                    }
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
                 }
             }
-            backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
         }
     })
 }
 
-/// Drive one watch stream until it ends or the watch is cancelled.
-/// Returns `true` if at least one update was applied.
+async fn renew_client_for(context: &str) -> std::result::Result<Client, String> {
+    let config = crate::config::config_for_context(context)
+        .await
+        .map_err(|err| err.user_message())?;
+    Client::try_from(config).map_err(|err| format!("{err}"))
+}
+
+fn push_event(events: &Arc<Mutex<VecDeque<String>>>, message: String) {
+    if let Ok(mut events) = events.lock() {
+        events.push_back(message);
+        while events.len() > 100 {
+            events.pop_front();
+        }
+    }
+}
+
+enum StreamEnd {
+    Stopped,
+    AuthFailed { progressed: bool },
+    Ended { progressed: bool },
+}
+
+/// Drive one watch stream until it ends, is cancelled, or hits an auth error.
 async fn run_kind_stream(
     stream: BoxStream<'static, Vec<ResourceRow>>,
     state: &Arc<RwLock<StoreState>>,
     kind: ResourceKind,
     cancel_rx: &mut watch::Receiver<bool>,
-) -> bool {
+    auth: &AuthSignal,
+) -> StreamEnd {
     let mut stream = stream;
     let mut progressed = false;
     loop {
         tokio::select! {
             changed = cancel_rx.changed() => {
                 if changed.is_err() || *cancel_rx.borrow() {
-                    return progressed;
+                    return StreamEnd::Stopped;
                 }
+            }
+            _ = auth.notify.notified() => {
+                return StreamEnd::AuthFailed { progressed };
             }
             rows = stream.next() => {
                 match rows {
@@ -304,7 +453,7 @@ async fn run_kind_stream(
                         *guard.revisions.entry(kind).or_insert(0) += 1;
                         progressed = true;
                     }
-                    None => return progressed,
+                    None => return StreamEnd::Ended { progressed },
                 }
             }
         }
@@ -378,7 +527,7 @@ fn watch_pods(client: Client, namespace: String) -> impl futures::Stream<Item = 
             Ok(Event::Delete(pod)) => WatchDelta::Remove(pod.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -402,7 +551,7 @@ fn watch_deployments(
             Ok(Event::Delete(dep)) => WatchDelta::Remove(dep.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -426,7 +575,7 @@ fn watch_statefulsets(
             Ok(Event::Delete(sts)) => WatchDelta::Remove(sts.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -447,7 +596,7 @@ fn watch_jobs(client: Client, namespace: String) -> impl futures::Stream<Item = 
             Ok(Event::Delete(job)) => WatchDelta::Remove(job.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -471,7 +620,7 @@ fn watch_cronjobs(
             Ok(Event::Delete(cj)) => WatchDelta::Remove(cj.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -495,7 +644,7 @@ fn watch_services(
             Ok(Event::Delete(svc)) => WatchDelta::Remove(svc.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -519,7 +668,7 @@ fn watch_ingresses(
             Ok(Event::Delete(ing)) => WatchDelta::Remove(ing.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -543,7 +692,7 @@ fn watch_configmaps(
             Ok(Event::Delete(cm)) => WatchDelta::Remove(cm.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -569,7 +718,7 @@ fn watch_secrets(
             }
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -589,7 +738,7 @@ fn watch_namespaces(client: Client) -> impl futures::Stream<Item = Vec<ResourceR
             Ok(Event::Delete(ns)) => WatchDelta::Remove(ns.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -609,7 +758,7 @@ fn watch_nodes(client: Client) -> impl futures::Stream<Item = Vec<ResourceRow>> 
             Ok(Event::Delete(node)) => WatchDelta::Remove(node.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -1135,5 +1284,185 @@ pub async fn list_initial_rows(
         ResourceKind::ClusterRoleBinding => kinds_ext::list_clusterrolebindings(client).await,
         ResourceKind::HelmRelease => helm::list_helm_releases(client, namespace).await,
         ResourceKind::Crd => Ok(Vec::new()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn api_error(code: u16) -> kube::Error {
+        let body = format!(
+            r#"{{"kind":"Status","apiVersion":"v1","metadata":{{}},"status":"Failure","message":"denied","reason":"Unauthorized","code":{code}}}"#
+        );
+        let resp: kube::core::ErrorResponse = serde_json::from_str(&body).unwrap();
+        kube::Error::Api(resp)
+    }
+
+    #[test]
+    fn only_401_and_403_count_as_auth_failures() {
+        use kube::runtime::watcher::Error as W;
+        assert!(watcher_auth_error(&W::InitialListFailed(api_error(401))));
+        assert!(watcher_auth_error(&W::WatchStartFailed(api_error(403))));
+        assert!(!watcher_auth_error(&W::WatchStartFailed(api_error(500))));
+        let denied: kube::core::ErrorResponse = serde_json::from_str(
+            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"x","reason":"Forbidden","code":403}"#,
+        )
+        .unwrap();
+        assert!(watcher_auth_error(&W::WatchError(denied)));
+    }
+
+    #[tokio::test]
+    async fn auth_error_signal_wakes_watch() {
+        let signal = AuthSignal::default();
+        let err = kube::runtime::watcher::Error::InitialListFailed(api_error(401));
+        AUTH_SIGNAL
+            .scope(signal.clone(), async {
+                note_watch_error(&err);
+                tokio::time::timeout(std::time::Duration::from_secs(1), signal.notify.notified())
+                    .await
+                    .expect("auth error must wake the watch task");
+            })
+            .await;
+    }
+
+    /// End-to-end: the watch task gets 401 with the cached credential, re-runs
+    /// the kubeconfig exec plugin (token file flips to "new"), swaps the shared
+    /// client and repopulates rows — without a manual refresh.
+    #[tokio::test]
+    async fn unauthorized_watch_auto_renews_credentials() {
+        use crate::resources::ResourceKind;
+        let _env = crate::config::ENV_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "rusticlens-auto-renew-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token_file = dir.join("token");
+        std::fs::write(&token_file, "old").unwrap();
+        let plugin = dir.join("plugin.sh");
+        std::fs::write(
+            &plugin,
+            format!(
+                "#!/bin/sh\nexp=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1H +%Y-%m-%dT%H:%M:%SZ)\nprintf '{{\"apiVersion\":\"client.authentication.k8s.io/v1\",\"kind\":\"ExecCredential\",\"status\":{{\"token\":\"%s\",\"expirationTimestamp\":\"%s\"}}}}' \"$(cat {})\" \"$exp\"\n",
+                token_file.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let auth = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                    .and_then(|l| l.split_whitespace().last())
+                    .unwrap_or("")
+                    .to_string();
+                seen_srv.lock().unwrap().push(auth.clone());
+                let (status, body) = if auth == "new" {
+                    let watch = req.starts_with("GET /api/v1/namespaces/default/configmaps")
+                        && req.contains("watch=true");
+                    if watch {
+                        (
+                            "200 OK",
+                            String::from(
+                                r#"{"type":"ADDED","object":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"renewed","namespace":"default","resourceVersion":"2"},"data":{"a":"b"}}}"#,
+                            ),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            String::from(
+                                r#"{"apiVersion":"v1","kind":"ConfigMapList","metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"renewed","namespace":"default","resourceVersion":"2"},"data":{"a":"b"}}]}"#,
+                            ),
+                        )
+                    }
+                } else {
+                    (
+                        "401 Unauthorized",
+                        String::from(
+                            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"expired","reason":"Unauthorized","code":401}"#,
+                        ),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let kubeconfig = dir.join("config");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: tst\nclusters:\n- name: c\n  cluster:\n    server: http://{addr}\ncontexts:\n- name: tst\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: {}\n",
+                plugin.display()
+            ),
+        )
+        .unwrap();
+        let prev = std::env::var_os("KUBECONFIG");
+        std::env::set_var("KUBECONFIG", &kubeconfig);
+        let config = crate::config::config_for_context("tst").await.unwrap();
+        let client = Client::try_from(config).unwrap();
+        let shared = shared_client(client);
+
+        let mut controller = WatchController::new();
+        controller
+            .start_kind(
+                shared.clone(),
+                "tst".into(),
+                "default".into(),
+                ResourceKind::ConfigMap,
+            )
+            .await
+            .unwrap();
+
+        // Let the old credential fail with 401, then simulate `tsh login`
+        // refreshing the credential plugin's token file.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::write(&token_file, "new").unwrap();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut rows = Vec::new();
+        while tokio::time::Instant::now() < deadline {
+            rows = controller.snapshot(ResourceKind::ConfigMap).rows;
+            if rows.iter().any(|r| r.name == "renewed") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        controller.stop_all().await;
+        match prev {
+            Some(v) => std::env::set_var("KUBECONFIG", v),
+            None => std::env::remove_var("KUBECONFIG"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let tokens = seen.lock().unwrap().clone();
+        assert!(
+            tokens.iter().any(|t| t == "old"),
+            "old token never tried: {tokens:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.name == "renewed"),
+            "watch did not recover after credential change; tokens seen: {tokens:?}"
+        );
     }
 }

@@ -666,16 +666,13 @@ async fn refresh_work(
     context: String,
 ) -> RefreshOutcome {
     let contexts = ClusterManager::list_contexts().await?;
-    // Snapshot the scope, then do all network I/O without holding the write lock.
+    // Renew credentials and restart the watch under a brief write lock, then
+    // snapshot the (fresh) client so the rest of the I/O runs unlocked.
     let (client, namespace, selected_crd) = {
-        let guard = manager.read().await;
-        guard.list_scope()
-    };
-    if kind.uses_watch() {
-        // Stop/start the watch under a brief write lock; start_kind only spawns.
         let mut guard = manager.write().await;
         guard.refresh_watch(kind).await?;
-    }
+        guard.list_scope()
+    };
     let namespaces = ClusterManager::list_namespaces_for(&client)
         .await
         .unwrap_or_default();

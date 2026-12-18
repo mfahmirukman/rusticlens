@@ -490,6 +490,9 @@ pub enum PendingOp {
     Refresh {
         handle: tokio::task::JoinHandle<RefreshOutcome>,
     },
+    RefreshDashboard {
+        handle: tokio::task::JoinHandle<Result<ClusterDashboard, rl_core::Error>>,
+    },
 }
 
 /// Background load of non-watch kind rows (Helm releases, CRD instances).

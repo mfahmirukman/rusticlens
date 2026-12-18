@@ -57,15 +57,21 @@ tokio::task_local! {
     static AUTH_SIGNAL: AuthSignal;
 }
 
+fn is_auth_response(resp: &kube::core::ErrorResponse) -> bool {
+    // RBAC denials are 403/Forbidden and renewing credentials cannot fix them.
+    // Non-Forbidden 403s (e.g. front proxies) can still mean an expired credential.
+    resp.code == 401 || (resp.code == 403 && !resp.reason.eq_ignore_ascii_case("Forbidden"))
+}
+
 fn is_auth_error(err: &kube::Error) -> bool {
-    matches!(err, kube::Error::Api(resp) if resp.code == 401 || resp.code == 403)
+    matches!(err, kube::Error::Api(resp) if is_auth_response(resp))
 }
 
 fn watcher_auth_error(err: &kube::runtime::watcher::Error) -> bool {
     use kube::runtime::watcher::Error as W;
     match err {
         W::InitialListFailed(e) | W::WatchStartFailed(e) | W::WatchFailed(e) => is_auth_error(e),
-        W::WatchError(resp) => resp.code == 401 || resp.code == 403,
+        W::WatchError(resp) => is_auth_response(resp),
         W::NoResourceVersion => false,
     }
 }
@@ -405,7 +411,7 @@ async fn renew_client_for(context: &str) -> std::result::Result<Client, String> 
     let config = crate::config::config_for_context(context)
         .await
         .map_err(|err| err.user_message())?;
-    Client::try_from(config).map_err(|err| format!("{err}"))
+    crate::config::client_from_config(config).map_err(|err| format!("{err}"))
 }
 
 fn push_event(events: &Arc<Mutex<VecDeque<String>>>, message: String) {
@@ -1293,25 +1299,37 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    fn api_error(code: u16) -> kube::Error {
-        let body = format!(
-            r#"{{"kind":"Status","apiVersion":"v1","metadata":{{}},"status":"Failure","message":"denied","reason":"Unauthorized","code":{code}}}"#
-        );
-        let resp: kube::core::ErrorResponse = serde_json::from_str(&body).unwrap();
+    fn api_error_with(code: u16, reason: &str) -> kube::Error {
+        let resp = kube::core::ErrorResponse {
+            status: "Failure".into(),
+            message: "denied".into(),
+            reason: reason.into(),
+            code,
+        };
         kube::Error::Api(resp)
     }
 
+    fn api_error(code: u16) -> kube::Error {
+        api_error_with(code, "Unauthorized")
+    }
+
     #[test]
-    fn only_401_and_403_count_as_auth_failures() {
+    fn rbac_forbidden_is_not_an_auth_failure() {
         use kube::runtime::watcher::Error as W;
         assert!(watcher_auth_error(&W::InitialListFailed(api_error(401))));
-        assert!(watcher_auth_error(&W::WatchStartFailed(api_error(403))));
+        assert!(watcher_auth_error(&W::WatchStartFailed(api_error_with(
+            403,
+            "Unauthorized"
+        ))));
         assert!(!watcher_auth_error(&W::WatchStartFailed(api_error(500))));
-        let denied: kube::core::ErrorResponse = serde_json::from_str(
-            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"x","reason":"Forbidden","code":403}"#,
-        )
-        .unwrap();
-        assert!(watcher_auth_error(&W::WatchError(denied)));
+        assert!(!watcher_auth_error(&W::WatchStartFailed(api_error_with(
+            403,
+            "Forbidden"
+        ))));
+        match api_error_with(403, "Forbidden") {
+            kube::Error::Api(resp) => assert!(!watcher_auth_error(&W::WatchError(resp))),
+            other => panic!("expected Api error, got {other:?}"),
+        }
     }
 
     #[tokio::test]

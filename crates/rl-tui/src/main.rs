@@ -33,6 +33,70 @@ static RESTORING: AtomicBool = AtomicBool::new(false);
 /// `$VISUAL` / `$EDITOR` / `vi`.
 static EDITOR_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
 
+struct InteractiveExecRequest {
+    started: std::sync::mpsc::SyncSender<()>,
+    finished: std::sync::mpsc::Receiver<()>,
+}
+
+struct InteractiveExecDone {
+    done: Option<std::sync::mpsc::SyncSender<()>>,
+}
+
+impl Drop for InteractiveExecDone {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+/// Hook installed into rl-core so background exec-plugin prompts can suspend
+/// the TUI and inherit the terminal. The background task blocks until the main
+/// loop enters `suspend_for_command`, then resumes after the guard is dropped.
+fn make_interactive_exec_hook(
+    main_thread: std::thread::ThreadId,
+) -> (
+    std::sync::Arc<dyn Fn() -> rl_core::config::InteractiveExecGuard + Send + Sync>,
+    std::sync::mpsc::Receiver<InteractiveExecRequest>,
+) {
+    let (tx, rx) = std::sync::mpsc::channel::<InteractiveExecRequest>();
+    let hook = std::sync::Arc::new(move || {
+        if std::thread::current().id() == main_thread {
+            return Box::new(()) as rl_core::config::InteractiveExecGuard;
+        }
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(0);
+        let (finished_tx, finished_rx) = std::sync::mpsc::sync_channel(0);
+        if tx
+            .send(InteractiveExecRequest {
+                started: started_tx,
+                finished: finished_rx,
+            })
+            .is_err()
+            || started_rx.recv().is_err()
+        {
+            return Box::new(()) as rl_core::config::InteractiveExecGuard;
+        }
+        Box::new(InteractiveExecDone {
+            done: Some(finished_tx),
+        }) as rl_core::config::InteractiveExecGuard
+    });
+    (hook, rx)
+}
+
+fn suspend_for_interactive_exec(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    req: InteractiveExecRequest,
+) -> io::Result<()> {
+    suspend_for_command(terminal, || {
+        let _ = writeln!(
+            io::stderr(),
+            "rusticlens: waiting for interactive kube exec credential plugin..."
+        );
+        let _ = req.started.send(());
+        let _ = req.finished.recv();
+    })
+}
+
 /// CSI for click / drag / wheel only. Intentionally skips `?1003` (any-event / hover
 /// motion): crossterm's EnableMouseCapture turns that on, and if disable fails the
 /// shell gets flooded with SGR reports like `65;37;36M`.
@@ -102,7 +166,10 @@ async fn main() -> io::Result<()> {
     if app.editor.is_none() && !flag_set {
         app.show_editor_picker();
     }
-    let result = run(&mut terminal, &mut app).await;
+    let (interactive_hook, interactive_exec_rx) =
+        make_interactive_exec_hook(std::thread::current().id());
+    rl_core::config::set_interactive_exec_hook(move || interactive_hook());
+    let result = run(&mut terminal, &mut app, interactive_exec_rx).await;
 
     if let Some(manager) = app.manager.clone() {
         if let Ok(guard) = manager.try_read() {
@@ -533,11 +600,15 @@ fn init_tui_tracing() {
 async fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut TuiApp,
+    interactive_exec: std::sync::mpsc::Receiver<InteractiveExecRequest>,
 ) -> io::Result<()> {
     let mut last_click: Option<(u16, u16, Instant)> = None;
 
     loop {
         app.kickoff_connect_if_needed();
+        while let Ok(req) = interactive_exec.try_recv() {
+            suspend_for_interactive_exec(terminal, req)?;
+        }
 
         // Drain input before slow connect apply/network so `q` always works.
         let mut should_quit = false;
@@ -977,7 +1048,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyEvent) -> bool {
         KeyCode::Char('?') => app.open_help(),
         KeyCode::Char(',') => app.open_settings(),
         KeyCode::Char('t') if app.is_connected() => app.toggle_theme(),
-        KeyCode::Char('o') if app.is_connected() => app.toggle_overview().await,
+        KeyCode::Char('o') if app.is_connected() => app.toggle_overview(),
         KeyCode::Char('z') if app.is_connected() => {
             let effective = app.zoomed.unwrap_or(app.last_width < 110);
             app.zoomed = Some(!effective);
@@ -996,7 +1067,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyEvent) -> bool {
         KeyCode::Char('F') if app.is_connected() => app.open_favorites_picker(),
         KeyCode::Char('r') if app.is_connected() => {
             if app.view_mode == ViewMode::Overview {
-                app.refresh_dashboard().await;
+                app.refresh_dashboard();
             } else {
                 app.refresh().await;
             }
@@ -1514,5 +1585,47 @@ mod overlay_key_tests {
             }
             other => panic!("expected input overlay, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod interactive_exec_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn interactive_hook_suspends_until_guard_dropped() {
+        let (hook, rx) = make_interactive_exec_hook(std::thread::current().id());
+
+        // Calls on the UI thread must not block waiting for the UI loop.
+        drop(hook());
+        assert!(rx.try_recv().is_err());
+
+        let (got_guard_tx, got_guard_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker_hook = hook.clone();
+        let worker = std::thread::spawn(move || {
+            let guard = worker_hook();
+            got_guard_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(guard);
+        });
+
+        let req = rx.recv_timeout(Duration::from_secs(2)).expect("request");
+        req.started.send(()).unwrap();
+        got_guard_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("guard acquired");
+        assert!(
+            req.finished
+                .recv_timeout(Duration::from_millis(50))
+                .is_err(),
+            "terminal must stay suspended until guard is dropped"
+        );
+        release_tx.send(()).unwrap();
+        req.finished
+            .recv_timeout(Duration::from_secs(2))
+            .expect("guard released");
+        worker.join().unwrap();
     }
 }

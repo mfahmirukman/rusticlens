@@ -146,6 +146,7 @@ impl TuiApp {
             PendingOp::FetchContainers { handle, .. } => handle.is_finished(),
             PendingOp::FetchServicePods { handle, .. } => handle.is_finished(),
             PendingOp::Refresh { handle } => handle.is_finished(),
+            PendingOp::RefreshDashboard { handle } => handle.is_finished(),
         };
         if !finished {
             return;
@@ -213,6 +214,21 @@ impl TuiApp {
                 }
                 Err(err) => {
                     self.error_message = Some(format!("Refresh task failed: {err}"));
+                    self.status_message.clear();
+                }
+            },
+            PendingOp::RefreshDashboard { handle } => match handle.await {
+                Ok(Ok(dashboard)) => {
+                    self.dashboard = Some(dashboard);
+                    self.error_message = None;
+                    self.status_message = "Overview refreshed".into();
+                }
+                Ok(Err(err)) => {
+                    self.error_message = Some(err.user_message());
+                    self.status_message.clear();
+                }
+                Err(err) => {
+                    self.error_message = Some(format!("Overview refresh task failed: {err}"));
                     self.status_message.clear();
                 }
             },

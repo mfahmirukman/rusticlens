@@ -115,8 +115,16 @@ impl TuiApp {
         let Some(manager) = self.manager.clone() else {
             return;
         };
-        let guard = manager.read().await;
-        match guard.fetch_dashboard().await {
+        let dashboard = {
+            let mut guard = manager.write().await;
+            // Overview refresh re-reads kubeconfig too, for renewed exec creds.
+            if let Err(err) = guard.renew_client().await {
+                self.error_message = Some(err.user_message());
+                return;
+            }
+            guard.fetch_dashboard().await
+        };
+        match dashboard {
             Ok(dashboard) => {
                 self.dashboard = Some(dashboard);
                 self.error_message = None;

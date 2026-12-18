@@ -243,9 +243,25 @@ impl ClusterManager {
         }
     }
 
+    /// Rebuild the API client from the current kubeconfig, re-running exec
+    /// credential plugins (Teleport/OIDC). kube-rs caches an exec token until
+    /// its `expirationTimestamp`, so a client created before the backing `tsh`
+    /// session closed keeps presenting a revoked-but-unexpired credential
+    /// forever — even after `tsh login` renewed the session.
+    pub async fn renew_client(&mut self) -> Result<()> {
+        let config = config_for_context(&self.context).await?;
+        let client = Client::try_from(config).map_err(auth_hint)?;
+        self.client = client;
+        self.discovery = OnceCell::new();
+        Ok(())
+    }
+
     pub async fn refresh_watch(&mut self, kind: ResourceKind) -> Result<()> {
+        // Explicit refresh always re-reads credentials first, then restarts
+        // the watch so it runs on the fresh client.
+        self.renew_client().await?;
+        self.watch.stop_all().await;
         if kind.uses_watch() {
-            self.watch.stop_kind(kind).await;
             self.watch
                 .start_kind(self.client.clone(), self.namespace.clone(), kind)
                 .await?;
@@ -463,5 +479,95 @@ impl ClusterManager {
                 Vec::new()
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Renewing must re-run the kubeconfig exec credential plugin. kube-rs
+    /// caches exec tokens until their expiry, so reusing the old `Client`
+    /// keeps a revoked Teleport/OIDC credential alive after `tsh` session
+    /// changes; a new `Client` from fresh config is the recovery path.
+    #[tokio::test]
+    async fn renew_client_reruns_exec_plugin() {
+        let dir = std::env::temp_dir().join(format!(
+            "rusticlens-renew-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = dir.join("count");
+        let plugin = dir.join("plugin.sh");
+        std::fs::write(
+            &plugin,
+            format!(
+                "#!/bin/sh\nn=0; [ -f {c} ] && n=$(cat {c})\nn=$((n+1)); echo $n > {c}\nexp=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1H +%Y-%m-%dT%H:%M:%SZ)\nprintf '{{\"apiVersion\":\"client.authentication.k8s.io/v1\",\"kind\":\"ExecCredential\",\"status\":{{\"token\":\"tok-%s\",\"expirationTimestamp\":\"%s\"}}}}' \"$n\" \"$exp\"\n",
+                c = count.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let kubeconfig = dir.join("config");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: tst\nclusters:\n- name: c\n  cluster:\n    server: http://127.0.0.1:1\ncontexts:\n- name: tst\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: {}\n",
+                plugin.display()
+            ),
+        )
+        .unwrap();
+
+        let prev = std::env::var_os("KUBECONFIG");
+        std::env::set_var("KUBECONFIG", &kubeconfig);
+        let config = config_for_context("tst").await.unwrap();
+        let client = Client::try_from(config).unwrap();
+        let mut manager = ClusterManager {
+            context: "tst".into(),
+            client,
+            namespace: "default".into(),
+            watch: WatchController::new(),
+            crd_targets: Vec::new(),
+            selected_crd: None,
+            plugins: PluginRegistry::new(),
+            crd_cache: HashMap::new(),
+            discovery: OnceCell::new(),
+        };
+        let before: usize = std::fs::read_to_string(&count)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        manager.renew_client().await.unwrap();
+        let mid: usize = std::fs::read_to_string(&count)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        manager.renew_client().await.unwrap();
+        let after: usize = std::fs::read_to_string(&count)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        match prev {
+            Some(v) => std::env::set_var("KUBECONFIG", v),
+            None => std::env::remove_var("KUBECONFIG"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // kube-rs invokes the plugin more than once while building a client;
+        // what matters is that every renew re-runs it.
+        assert!(
+            before >= 1,
+            "plugin never ran while building initial client"
+        );
+        assert!(mid > before, "first renew did not re-run exec plugin");
+        assert!(after > mid, "second renew did not re-run exec plugin");
+        assert_eq!(manager.context(), "tst");
     }
 }

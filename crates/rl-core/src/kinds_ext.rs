@@ -12,7 +12,7 @@ use kube::runtime::watcher::{watcher, Config as WatchConfig, Event};
 use kube::Client;
 
 use crate::resources::{format_age, ResourceRow};
-use crate::store::{apply_delta, WatchDelta};
+use crate::store::{apply_delta, note_watch_error, WatchDelta};
 
 pub fn networkpolicy_to_row(np: &NetworkPolicy, namespace: &str) -> ResourceRow {
     let name = np.metadata.name.clone().unwrap_or_default();
@@ -195,7 +195,7 @@ pub fn watch_networkpolicies(
             Ok(Event::Delete(np)) => WatchDelta::Remove(np.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -218,7 +218,7 @@ pub fn watch_pvcs(
             Ok(Event::Delete(pvc)) => WatchDelta::Remove(pvc.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -238,7 +238,7 @@ pub fn watch_storageclasses(client: Client) -> impl futures::Stream<Item = Vec<R
             Ok(Event::Delete(sc)) => WatchDelta::Remove(sc.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -261,7 +261,7 @@ pub fn watch_roles(
             Ok(Event::Delete(role)) => WatchDelta::Remove(role.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -284,7 +284,7 @@ pub fn watch_rolebindings(
             Ok(Event::Delete(rb)) => WatchDelta::Remove(rb.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -304,7 +304,7 @@ pub fn watch_clusterroles(client: Client) -> impl futures::Stream<Item = Vec<Res
             Ok(Event::Delete(cr)) => WatchDelta::Remove(cr.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -324,7 +324,7 @@ pub fn watch_clusterrolebindings(client: Client) -> impl futures::Stream<Item = 
             Ok(Event::Delete(crb)) => WatchDelta::Remove(crb.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -457,7 +457,7 @@ pub fn watch_daemonsets(
             Ok(Event::Delete(ds)) => WatchDelta::Remove(ds.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -511,7 +511,7 @@ pub fn watch_replicasets(
             Ok(Event::Delete(rs)) => WatchDelta::Remove(rs.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })
@@ -553,7 +553,7 @@ pub fn watch_hpas(
             Ok(Event::Delete(hpa)) => WatchDelta::Remove(hpa.metadata.name.unwrap_or_default()),
             Ok(Event::Init) | Ok(Event::InitDone) => WatchDelta::Noop,
             Err(err) => {
-                tracing::warn!(error = %err, "kubernetes watch error");
+                note_watch_error(&err);
                 WatchDelta::Noop
             }
         })

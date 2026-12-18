@@ -6,6 +6,10 @@ use kube::Config;
 use crate::error::{Error, Result};
 use crate::settings::load_settings;
 
+/// Serializes tests that mutate the process-wide `KUBECONFIG` variable.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Load kubeconfig from the default path or `KUBECONFIG`, merged with saved extra paths.
 pub fn load_kubeconfig() -> Result<Kubeconfig> {
     let mut config = kube::config::Kubeconfig::read().map_err(Error::from)?;

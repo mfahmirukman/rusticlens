@@ -5,7 +5,7 @@ use kube::Client;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::OnceCell;
 
-use crate::config::{config_for_context, current_context_name, list_contexts};
+use crate::config::{client_from_config, config_for_context, current_context_name, list_contexts};
 use crate::containers::{list_pod_containers, ContainerInfo};
 use crate::crd::{list_crd_instances, list_crds};
 use crate::error::{Error, Result};
@@ -71,7 +71,7 @@ impl ClusterManager {
     /// Connect to a specific kubeconfig context.
     pub async fn connect(context: &str, active_kind: ResourceKind) -> Result<Self> {
         let config = config_for_context(context).await?;
-        let client = Client::try_from(config).map_err(auth_hint)?;
+        let client = client_from_config(config).map_err(auth_hint)?;
         let namespaces = Self::list_namespaces_best_effort(&client).await;
         let namespace = pick_namespace_for_context(context, &namespaces);
 
@@ -125,7 +125,7 @@ impl ClusterManager {
 
     pub async fn switch_context(&mut self, context: &str, active_kind: ResourceKind) -> Result<()> {
         let config = config_for_context(context).await?;
-        let client = Client::try_from(config).map_err(auth_hint)?;
+        let client = client_from_config(config).map_err(auth_hint)?;
         let namespaces = Self::list_namespaces_best_effort(&client).await;
         let namespace = pick_namespace_for_context(context, &namespaces);
 
@@ -257,7 +257,7 @@ impl ClusterManager {
     /// forever — even after `tsh login` renewed the session.
     pub async fn renew_client(&mut self) -> Result<()> {
         let config = config_for_context(&self.context).await?;
-        let client = Client::try_from(config).map_err(auth_hint)?;
+        let client = client_from_config(config).map_err(auth_hint)?;
         install_client(&self.client, client);
         self.discovery = OnceCell::new();
         Ok(())

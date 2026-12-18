@@ -4,8 +4,8 @@ use rl_core::{
 };
 
 use super::{
-    ExternalRequest, InputPurpose, ListPickerState, Overlay, PendingAction, PortForwardEntry,
-    PortForwardSession, SettingsCursor, TuiApp, ViewMode,
+    ExternalRequest, InputPurpose, ListPickerState, Overlay, PendingAction, PendingOp,
+    PortForwardEntry, PortForwardSession, SettingsCursor, TuiApp, ViewMode,
 };
 use crate::actions::actions_for_kind;
 
@@ -98,11 +98,11 @@ impl TuiApp {
         }
     }
 
-    pub async fn toggle_overview(&mut self) {
+    pub fn toggle_overview(&mut self) {
         match self.view_mode {
             ViewMode::Browser => {
                 self.view_mode = ViewMode::Overview;
-                self.refresh_dashboard().await;
+                self.refresh_dashboard();
             }
             ViewMode::Overview => {
                 self.view_mode = ViewMode::Browser;
@@ -111,29 +111,22 @@ impl TuiApp {
         }
     }
 
-    pub async fn refresh_dashboard(&mut self) {
+    pub fn refresh_dashboard(&mut self) {
+        if self.busy_soft_refuse() {
+            return;
+        }
         let Some(manager) = self.manager.clone() else {
             return;
         };
-        let dashboard = {
+        self.status_message = "Refreshing overview…".into();
+        self.error_message = None;
+        let handle = tokio::spawn(async move {
             let mut guard = manager.write().await;
             // Overview refresh re-reads kubeconfig too, for renewed exec creds.
-            if let Err(err) = guard.renew_client().await {
-                self.error_message = Some(err.user_message());
-                return;
-            }
+            guard.renew_client().await?;
             guard.fetch_dashboard().await
-        };
-        match dashboard {
-            Ok(dashboard) => {
-                self.dashboard = Some(dashboard);
-                self.error_message = None;
-                self.status_message = "Overview refreshed".into();
-            }
-            Err(err) => {
-                self.error_message = Some(err.user_message());
-            }
-        }
+        });
+        self.pending_op = Some(PendingOp::RefreshDashboard { handle });
     }
 
     pub fn prompt_delete(&mut self) {

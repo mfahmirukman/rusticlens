@@ -126,6 +126,7 @@ impl TuiApp {
                 PendingOp::SwitchContext { .. }
                     | PendingOp::SwitchNamespace { .. }
                     | PendingOp::Refresh { .. }
+                    | PendingOp::RefreshDashboard { .. }
             )
         )
     }
